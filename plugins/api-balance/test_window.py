@@ -6,6 +6,18 @@ import widget_v2 as widget
 
 
 class WindowTests(unittest.TestCase):
+    def test_failed_refresh_reaches_the_deferred_ui_callback(self):
+        app = self.make_widget()
+        app.balance_refresh_sec = 8
+        app._apply = Mock()
+
+        with patch.object(widget.server, "widget_snapshot", side_effect=RuntimeError("offline")):
+            app._fetch()
+
+        callback = app.root.after.call_args.args[1]
+        callback()
+        app._apply.assert_called_once_with(None, "offline")
+
     def test_small_main_window_is_recognized_but_helpers_are_not(self):
         for case, expected in (
             ("small", 100), ("owned", None), ("tool", None),
