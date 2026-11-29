@@ -1,6 +1,6 @@
 {
   "name": "api-balance",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Token Lens：在 ChatGPT 窗口内实时查看余额、逐对话 token 用量、模型与费用估算。",
   "author": {
     "name": "local"

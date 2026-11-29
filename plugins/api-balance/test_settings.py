@@ -9,6 +9,53 @@ import widget_v2 as widget
 
 
 class SettingsTests(unittest.TestCase):
+    def test_theme_toggle_saves_preference_without_replacing_unsaved_entries(self):
+        app = widget.Widget.__new__(widget.Widget)
+        app.theme = "dark"
+        entry = Mock()
+        entry.get.return_value = "unsaved"
+        app._entries = {"relay_base": entry}
+        app.menu = Mock()
+        app._render = Mock()
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(widget, "CONFIG_PATH", os.path.join(directory, "config.json")):
+            config = {"ui": {"follow": False}, "relay": {"base_url": "https://example.com"}}
+            widget.write_config(config)
+            app._toggle_theme()
+            config["ui"]["theme"] = "light"
+            self.assertEqual(widget.read_config(), config)
+            self.assertEqual(app.theme, "light")
+            self.assertIs(app._entries["relay_base"], entry)
+            self.assertEqual(entry.get(), "unsaved")
+            entry.configure.assert_called_once()
+            app._toggle_theme()
+            self.assertEqual(widget.read_config()["ui"]["theme"], "dark")
+            self.assertEqual(app.theme, "dark")
+
+    def test_theme_toggle_does_not_overwrite_invalid_config(self):
+        app = widget.Widget.__new__(widget.Widget)
+        app.theme = "dark"
+        app.root = Mock()
+        app.menu = Mock()
+        app._entries = {}
+        app._render = Mock()
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(widget.messagebox, "showerror") as show_error:
+            path = os.path.join(directory, "config.json")
+            for broken in ('{"relay":', '[]', '{"ui": []}'):
+                with self.subTest(broken=broken), patch.object(widget, "CONFIG_PATH", path):
+                    app.theme = "dark"
+                    with open(path, "w", encoding="utf-8") as handle:
+                        handle.write(broken)
+                    app._toggle_theme()
+                    app._persist_ui()
+                    with open(path, encoding="utf-8") as saved:
+                        self.assertEqual(saved.read(), broken)
+                    self.assertEqual(app.theme, "dark")
+            self.assertEqual(show_error.call_count, 3)
+
     def test_saving_other_platform_keeps_custom_api_in_menu(self):
         for provider in ("", "dashscope", "custom"):
             with self.subTest(provider=provider), tempfile.TemporaryDirectory() as directory:

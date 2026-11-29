@@ -17,9 +17,10 @@ import traceback
 import tkinter as tk
 import tkinter.font as tkfont
 from datetime import date, datetime
+from functools import lru_cache
 from tkinter import messagebox, simpledialog
 
-from PIL import Image, ImageDraw, ImageFont, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -39,19 +40,37 @@ EDGE = 7
 SCALE = 2
 
 TRANSPARENT = "#010203"
-INK = "#0D1013"
-INK_2 = "#12161A"
-PANEL = "#171C21"
-PANEL_2 = "#1D232A"
-BORDER = "#29323A"
-TEXT = "#F4F0E8"
-MUTED = "#929A9F"
-DIM = "#606970"
-CORAL = "#FF7557"
-MINT = "#48D6A1"
-GOLD = "#E7B45C"
-BLUE = "#76A8FF"
-BAD = "#F06A74"
+INK = "ink"
+PANEL = "panel"
+PANEL_2 = "panel_2"
+BORDER = "border"
+TEXT = "text"
+MUTED = "muted"
+DIM = "dim"
+CORAL = "accent"
+ACCENT_PANEL = "accent_panel"
+ON_ACCENT = "on_accent"
+MINT = "success"
+GOLD = "warning"
+BLUE = "info"
+BAD = "error"
+
+PALETTES = {
+    "dark": {
+        INK: "#13171D", "background_end": "#11151B", PANEL: "#1B222B",
+        PANEL_2: "#252E39", BORDER: "#384552", TEXT: "#F2F5F8",
+        MUTED: "#B0BCCA", DIM: "#94A3B4", CORAL: "#FFA384",
+        ACCENT_PANEL: "#362722", ON_ACCENT: "#27150F", MINT: "#79DCB6",
+        GOLD: "#F3CA7D", BLUE: "#9BBEFF", BAD: "#FF9CA5",
+    },
+    "light": {
+        INK: "#FCFAF6", "background_end": "#F1F3F6", PANEL: "#FFFEFC",
+        PANEL_2: "#EBEFF4", BORDER: "#C7CFD9", TEXT: "#1D2937",
+        MUTED: "#4B5B6E", DIM: "#576578", CORAL: "#A53825",
+        ACCENT_PANEL: "#FAEBE3", ON_ACCENT: "#FFFFFF", MINT: "#14654E",
+        GOLD: "#795312", BLUE: "#2D5CA0", BAD: "#A52F3B",
+    },
+}
 
 FONT_CN = "C:/Windows/Fonts/msyh.ttc"
 FONT_CN_BOLD = "C:/Windows/Fonts/msyhbd.ttc"
@@ -165,12 +184,21 @@ def host_alive(hwnd):
         and not user32.IsIconic(hwnd)
 
 
-def read_config():
+def read_config(*, strict=False):
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            raise ValueError("Expected a JSON object")
+        ui = data.get("ui")
+        if strict and ui is not None and not isinstance(ui, dict):
+            raise ValueError("Expected a JSON object for ui")
+        return data
+    except FileNotFoundError:
+        return {}
     except (OSError, ValueError):
+        if strict:
+            raise
         return {}
 
 
@@ -265,6 +293,7 @@ class Widget:
         self._disabled_checks = 0
         self.config = read_config()
         self.ui = dict(self.config.get("ui") or {})
+        self.theme = "light" if self.ui.get("theme") == "light" else "dark"
         self.follow = bool(self.ui.get("follow", True))
         self.refresh_sec = max(1.0, _num(self.ui.get("refresh_sec"), 2.0))
         self.balance_refresh_sec = max(3.0, _num(self.ui.get("balance_refresh_sec"), 8.0))
@@ -333,7 +362,7 @@ class Widget:
         self._drag_win = None
         self._hold_job = None
         self._position_save_job = None
-        self._hover_hit = None
+        self._hover_hit = ""
 
         self.root = tk.Tk()
         self.root.withdraw()
@@ -473,10 +502,14 @@ class Widget:
             log_exc(traceback.format_exc())
 
     # --------------------------------------------------------------- drawing
-    def _draw_image(self, width, height, draw_fn):
+    @property
+    def _colors(self):
+        return PALETTES[self.theme]
+
+    def _draw_image(self, width, height):
         w, h = width * SCALE, height * SCALE
         compact = width == COMPACT_WIDTH
-        content = self._compact_background(w, h) if compact else self._background(w, h)
+        content = self._background(w, h, self.theme, self.texture and not compact).copy()
         d = ImageDraw.Draw(content)
         self._hits = []
         if compact:
@@ -500,53 +533,33 @@ class Widget:
             else:
                 self._draw_overview(d, width, height)
             self._draw_nav(d, width, height)
-        mask = Image.new("L", (w, h), 0)
-        ImageDraw.Draw(mask).rounded_rectangle(
-            [0, 0, w - 1, h - 1], radius=(9 if compact else 17) * SCALE, fill=255
-        )
-        out = Image.new("RGB", (w, h), TRANSPARENT)
-        out.paste(content, (0, 0), mask)
-        border = ImageDraw.Draw(out)
-        border.rounded_rectangle(
-            [SCALE // 2, SCALE // 2, w - SCALE // 2 - 1, h - SCALE // 2 - 1],
-            radius=(9 if compact else 17) * SCALE,
-            outline="#30363A" if compact else BORDER,
+        radius = 9 if compact else 17
+        d.rounded_rectangle(
+            [0, 0, w - 1, h - 1],
+            radius=radius * SCALE,
+            outline=self._colors[BORDER],
             width=max(1, SCALE // 2),
         )
-        image = out.resize((width, height), Image.Resampling.LANCZOS)
+        # Apply the Windows color key after scaling so the corners stay transparent.
+        mask = Image.new("L", (width, height), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            [0, 0, width - 1, height - 1], radius=radius, fill=255
+        )
+        image = Image.new("RGB", (width, height), TRANSPARENT)
+        image.paste(content.resize((width, height), Image.Resampling.LANCZOS), mask=mask)
         self.photo = ImageTk.PhotoImage(image)
         self.canvas.itemconfigure(self._image_item, image=self.photo)
 
-    def _compact_background(self, w, h):
-        img = Image.new("RGB", (w, h), (18, 21, 23))
-        d = ImageDraw.Draw(img)
-        for y in range(h):
-            t = y / max(1, h - 1)
-            d.line([(0, y), (w, y)], fill=(
-                int(18 + 3 * t),
-                int(21 + 2 * t),
-                int(23 + t),
-            ))
-        return img
-
-    def _background(self, w, h):
-        img = Image.new("RGB", (w, h), INK)
-        d = ImageDraw.Draw(img)
-        top = (14, 17, 20)
-        bottom = (21, 16, 15)
-        for y in range(h):
-            t = y / max(1, h - 1)
-            d.line(
-                [(0, y), (w, y)],
-                fill=(
-                    int(top[0] + (bottom[0] - top[0]) * t),
-                    int(top[1] + (bottom[1] - top[1]) * t),
-                    int(top[2] + (bottom[2] - top[2]) * t),
-                ),
-            )
-        if self.texture:
+    @staticmethod
+    @lru_cache(maxsize=4)
+    def _background(w, h, theme, texture):
+        colors = PALETTES[theme]
+        gradient = Image.linear_gradient("L").resize((w, h))
+        img = ImageOps.colorize(gradient, colors[INK], colors["background_end"])
+        if texture:
             overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
             od = ImageDraw.Draw(overlay)
+            wave = (77, 92, 112, 12) if theme == "light" else (170, 194, 221, 12)
             for line_no in range(11):
                 base_y = (h * (0.11 + line_no * 0.075))
                 points = []
@@ -554,29 +567,34 @@ class Widget:
                     y = base_y + math.sin(x / (95 * SCALE) + line_no * 0.85) * (14 * SCALE)
                     y += math.sin(x / (41 * SCALE) + line_no) * (4 * SCALE)
                     points.append((x, y))
-                od.line(points, fill=(255, 210, 185, 7), width=1)
-            for x in range(0, w, 34 * SCALE):
-                od.line([(x, 0), (x, h)], fill=(255, 255, 255, 3), width=1)
+                od.line(points, fill=wave, width=1)
             img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
-            noise = Image.effect_noise((w, h), 7).convert("L")
-            noise_rgb = Image.merge("RGB", (noise, noise, noise))
-            img = Image.blend(img, noise_rgb, 0.012)
         return img
 
     def _rrect(self, d, x1, y1, x2, y2, radius, fill=None, outline=None, width=1):
+        colors = self._colors
         d.rounded_rectangle(
             [int(x1 * SCALE), int(y1 * SCALE), int(x2 * SCALE), int(y2 * SCALE)],
             radius=max(1, int(radius * SCALE)),
-            fill=fill,
-            outline=outline,
+            fill=colors[fill] if fill else None,
+            outline=colors[outline] if outline else None,
             width=max(1, int(width * SCALE)),
         )
 
     def _line(self, d, points, fill, width=1):
         d.line(
             [(int(x * SCALE), int(y * SCALE)) for x, y in points],
-            fill=fill,
+            fill=self._colors[fill],
             width=max(1, int(width * SCALE)),
+        )
+
+    def _dot(self, d, x, y, radius, fill, outline=None):
+        colors = self._colors
+        d.ellipse(
+            [int(value * SCALE) for value in (x - radius, y - radius, x + radius, y + radius)],
+            fill=colors[fill] if fill else None,
+            outline=colors[outline] if outline else None,
+            width=SCALE,
         )
 
     def _display_size(self, size):
@@ -591,7 +609,7 @@ class Widget:
             (int(x * SCALE), int(y * SCALE)),
             str(value),
             font=_font(size * SCALE, bold=bold, numeric=numeric),
-            fill=color,
+            fill=self._colors[color],
             anchor=anchor,
         )
 
@@ -610,6 +628,7 @@ class Widget:
         size = self._display_size(size)
         cursor = x
         font = _font(size * SCALE, bold=True)
+        color = self._colors[color]
         for char in value:
             d.text((int(cursor * SCALE), int(y * SCALE)), char, font=font, fill=color, anchor="lm")
             cursor += font.getlength(char) / SCALE + gap
@@ -618,66 +637,79 @@ class Widget:
         self._hits.append((x1, y1, x2, y2, name))
 
     def _icon_button(self, d, x, y, kind, name, active=False):
-        color = TEXT if active else MUTED
+        hot = self._hover_hit == name
+        color = CORAL if hot else TEXT if active else MUTED
         self._rrect(d, x - 14, y - 14, x + 14, y + 14, 8,
-                    fill=PANEL if active else None)
+                    fill=ACCENT_PANEL if hot else PANEL_2 if active else PANEL)
         if kind == "refresh":
             d.arc(
                 [int((x - 6) * SCALE), int((y - 6) * SCALE),
                  int((x + 6) * SCALE), int((y + 6) * SCALE)],
                 start=35,
                 end=315,
-                fill=color,
+                fill=self._colors[color],
                 width=int(1.6 * SCALE),
             )
             d.polygon(
                 [(int((x + 4.4) * SCALE), int((y - 7.4) * SCALE)),
                  (int((x + 8.0) * SCALE), int((y - 6.1) * SCALE)),
                  (int((x + 6.0) * SCALE), int((y - 2.8) * SCALE))],
-                fill=color,
+                fill=self._colors[color],
             )
         elif kind == "collapse":
             self._line(d, [(x - 6, y - 4), (x, y + 2), (x + 6, y - 4)], color, 1.6)
-        elif kind == "spark":
-            self._line(d, [(x - 7, y + 3), (x - 3, y - 2), (x + 1, y + 1),
-                           (x + 5, y - 5), (x + 8, y - 1)], color, 1.5)
+        elif kind == "theme" and self.theme == "dark":
+            self._dot(d, x, y, 3.5, None, outline=color)
+            for step in range(8):
+                angle = step * math.pi / 4
+                dx, dy = math.cos(angle), math.sin(angle)
+                self._line(d, [(x + dx * 6, y + dy * 6), (x + dx * 8, y + dy * 8)],
+                           color)
+        elif kind == "theme":
+            self._dot(d, x, y, 7, color)
+            self._dot(d, x + 3, y - 3, 6, ACCENT_PANEL if hot else PANEL)
         self._hit(x - 15, y - 15, x + 15, y + 15, name)
 
     def _draw_header(self, d, w):
-        d.ellipse(
-            [int(17 * SCALE), int(19 * SCALE), int(41 * SCALE), int(43 * SCALE)],
-            fill=CORAL,
-        )
-        d.ellipse(
-            [int(24 * SCALE), int(26 * SCALE), int(34 * SCALE), int(36 * SCALE)],
-            fill=INK,
-        )
-        d.ellipse(
-            [int(27.5 * SCALE), int(29.5 * SCALE), int(30.5 * SCALE), int(32.5 * SCALE)],
-            fill=MINT,
-        )
-        self._tracked_text(d, 50, 27, "TOKEN LENS", 9, TEXT, 1.0)
-        self._tracked_text(d, 50, 39, "SPEND MONITOR", 6.2, DIM, 0.8)
-        self._icon_button(d, w - 60, 31, "refresh", "refresh", active=self.busy)
-        self._icon_button(d, w - 26, 31, "collapse", "collapse")
-        if self._refresh_status and not self.compact:
-            self._text(d, w - 60, 50, self._refresh_status, 6, BAD,
-                       bold=True, anchor="mm")
+        self._rrect(d, 17, 13, 43, 39, 8, fill=ACCENT_PANEL)
+        self._dot(d, 30, 26, 7, None, outline=CORAL)
+        self._dot(d, 30, 26, 2, CORAL)
+        self._tracked_text(d, 52, 26, "TOKEN LENS", 10, TEXT, 1.0)
+        self._icon_button(d, w - 98, 26, "theme", "theme")
+        self._icon_button(d, w - 64, 26, "refresh", "refresh", active=self.busy)
+        self._icon_button(d, w - 30, 26, "collapse", "collapse")
+        hint = {
+            "theme": self._theme_label(),
+            "refresh": "立即刷新",
+            "collapse": "收起为小窗",
+        }.get(self._hover_hit, "")
+        if self._refresh_status:
+            self._text(d, 18, 47, self._refresh_status, 7.5, BAD, bold=True)
+        if hint:
+            self._text(d, w - 18, 47, hint, 7.5, MUTED, anchor="rm")
         self._line(d, [(17, 56), (w - 17, 56)], BORDER, 0.7)
 
     def _draw_nav(self, d, w, h):
-        y0 = h - 54
-        self._line(d, [(17, y0), (w - 17, y0)], BORDER, 0.7)
+        y0 = h - 55
+        self._rrect(d, 12, y0, w - 12, h - 8, 12, fill=PANEL, outline=BORDER)
+        step = (w - 32) / 4
         tabs = (
-            ("overview", "总览", 58),
-            ("conversations", "对话", 58 + (w - 116) / 3.0),
-            ("usage", "用量", 58 + (w - 116) * 2 / 3.0),
-            ("settings", "设置", w - 58),
+            ("overview", "总览"),
+            ("conversations", "对话"),
+            ("usage", "用量"),
+            ("settings", "设置"),
         )
-        for name, label, x in tabs:
+        for idx, (name, label) in enumerate(tabs):
+            left = 16 + idx * step
+            x = left + step / 2
+            hit = "tab:" + name
             active = self.view == name
-            color = CORAL if active else DIM
-            cy = y0 + 19
+            hot = self._hover_hit == hit
+            color = CORAL if active else TEXT if hot else MUTED
+            if active or hot:
+                self._rrect(d, left + 2, y0 + 4, left + step - 2, h - 12, 8,
+                            fill=ACCENT_PANEL if active else PANEL_2)
+            cy = y0 + 15
             if name == "overview":
                 for dx, dy in ((-5, -5), (2, -5), (-5, 2), (2, 2)):
                     self._rrect(d, x + dx, cy + dy - 1, x + dx + 5, cy + dy + 4, 1,
@@ -695,8 +727,8 @@ class Widget:
                     self._line(d, [(x - 7, cy + yy), (x + 7, cy + yy)], color, 1.2)
                     self._rrect(d, x - 1 + idx * 4 - 4, cy + yy - 1.5,
                                 x + 1 + idx * 4 - 4, cy + yy + 1.5, 1.5, fill=color)
-            self._text(d, x, y0 + 39, label, 8, color, bold=active, anchor="mm")
-            self._hit(x - 30, y0, x + 30, h, "tab:" + name)
+            self._text(d, x, y0 + 33, label, 8, color, bold=active, anchor="mm")
+            self._hit(left, y0, left + step, h - 8, hit)
 
     def _balance(self):
         data = self.snapshot or {}
@@ -770,53 +802,44 @@ class Widget:
         multiplier = _num(pricing.get("multiplier"), 1.0)
         return current, today, week, model, multiplier
 
-    def _status_color(self):
-        if self.last_error:
-            return BAD
-        if self.fetching:
-            return GOLD
-        return MINT
-
-    def _compact_status_color(self):
-        if self.last_error:
-            return "#C96B70"
-        if self.fetching:
-            return "#A88959"
-        return "#89918F"
-
     def _draw_overview(self, d, w, h):
         bal = self._balance()
         current, today, week, model, multiplier = self._usage_parts()
         current_tokens = (current.get("tokens") or {})
         today_tokens = (today.get("tokens") or {})
-        x = 18
-
-        self._text(d, x, 79, bal["label"], 10, MUTED)
-        status_color = self._status_color()
-        d.ellipse(
-            [int((w - 71) * SCALE), int(75 * SCALE), int((w - 65) * SCALE), int(81 * SCALE)],
-            fill=status_color,
-        )
-        self._text(d, w - 58, 79, "LIVE", 7, status_color, bold=True)
+        x, right = 27, w - 27
+        self._rrect(d, 14, 66, w - 14, 184, 13, fill=PANEL, outline=BORDER)
+        self._text(d, x, 84, self._fit_text(bal["label"], w - 150, 10), 10, MUTED)
+        if self.fetching:
+            status, status_color = "刷新中", GOLD
+        elif self.last_error or (bal["total"] is None and self.snapshot.get("errors")):
+            status, status_color = "刷新失败", BAD
+        elif bal["total"] is None:
+            status, status_color = "未连接", DIM
+        elif self.last_data:
+            status, status_color = "已更新", MINT
+        else:
+            status, status_color = "上次余额", DIM
+        self._text(d, right, 84, status, 8, status_color, bold=True, anchor="rm")
 
         amount = "%s%s" % (bal["symbol"], _money(bal["total"]))
-        self._text(d, x, 109, amount, 34, TEXT, bold=True, numeric=True)
-        self._text(d, x, 139, bal["detail"], 9, MUTED)
+        self._text(d, x, 114, self._fit_text(amount, right - x, 34, numeric=True),
+                   34, TEXT, bold=True, numeric=True)
         expiry_days = _days_left(bal["expiry"]) if bal.get("expiry") else None
         expiry_text = ("剩 %d 天" % expiry_days) if expiry_days is not None and expiry_days >= 0 else ""
+        detail = self._fit_text(bal["detail"], right - x - (72 if expiry_text else 0), 9)
+        self._text(d, x, 140, detail, 9, MUTED)
         if expiry_text:
-            self._text(d, w - 18, 139, expiry_text, 8, DIM, anchor="rm")
-            self._line(d, [(w - 76, 139), (w - 22, 139)], BORDER, 0.6)
+            self._text(d, right, 140, expiry_text, 8, DIM, anchor="rm")
 
         ratio = bal.get("ratio")
-        self._rrect(d, x, 158, w - 18, 161, 1.5, fill=PANEL)
         if ratio is not None:
-            fill_w = max(4, (w - 36) * max(0.0, min(1.0, ratio)))
-            self._rrect(d, x, 158, x + fill_w, 161, 1.5, fill=CORAL)
-            self._text(d, x, 171, "%d%% 可用" % round(max(0.0, min(1.0, ratio)) * 100),
-                       8, DIM)
-        else:
-            self._text(d, x, 171, "余额变化将在这里显示", 8, DIM)
+            fraction = max(0.0, min(1.0, ratio))
+            self._rrect(d, x, 155, right, 159, 2, fill=PANEL_2)
+            if fraction > 0:
+                self._rrect(d, x, 155, x + max(4, (right - x) * fraction), 159, 2,
+                            fill=CORAL)
+            self._text(d, x, 171, "%d%% 可用" % round(fraction * 100), 8, DIM)
         history = (self.snapshot or {}).get("balance_history") or {}
         observed = _num(history.get("day_delta"), 0.0)
         observation = ("观测 -¥%.2f" % abs(observed)) if observed < -0.004 else ""
@@ -827,13 +850,20 @@ class Widget:
             right_hint = "请选择计价分组"
         elif observation and not group:
             right_hint = observation + " · " + right_hint
-        self._text(d, w - 18, 171, self._fit_text(right_hint, w - 120, 8),
+        self._text(d, right, 171, self._fit_text(right_hint, w - 132, 8),
                    8, DIM, anchor="rm")
 
-        self._line(d, [(18, 192), (w - 18, 192)], BORDER, 0.7)
-        self._line(d, [(w / 2.0, 204), (w / 2.0, 250)], BORDER, 0.7)
-        left_x = 20
-        right_x = w / 2.0 + 14
+        middle = w / 2
+        for left, edge, view in ((14, middle - 4, "conversations"),
+                                 (middle + 4, w - 14, "usage")):
+            hit = "card:" + view
+            hot = self._hover_hit == hit
+            self._rrect(d, left, 193, edge, 260, 10,
+                        fill=PANEL_2 if hot else PANEL, outline=BORDER)
+            self._line(d, [(edge - 20, 205), (edge - 15, 208), (edge - 20, 211)],
+                       CORAL if hot else DIM)
+            self._hit(left, 193, edge, 260, hit)
+        left_x, right_x = 27, middle + 17
         self._text(d, left_x, 207, "本对话 · 估", 8, MUTED)
         current_cost = ("¥" + _money(current.get("cost"), 3)
                         if current.get("cost_known", False) else "未设价")
@@ -852,13 +882,13 @@ class Widget:
 
         self._text(d, 18, 278, "近 7 天", 10, TEXT, bold=True)
         week_prefix = "" if week.get("cost_known", True) else "≥"
-        self._text(d, w - 18, 278, "%s tokens  ·  %s¥%s" % (
+        summary = "%s tokens  ·  %s¥%s" % (
             _short_tokens((week.get("tokens") or {}).get("total_tokens")),
             week_prefix,
             _money(week.get("cost"), 2),
-        ), 7.5, MUTED, anchor="rm")
+        )
         series = ((self.snapshot or {}).get("usage") or {}).get("series") or []
-        self._draw_chart(d, 18, 296, w - 36, 94, series)
+        self._draw_chart(d, 18, 296, w - 36, 94, series, summary)
 
         self._line(d, [(18, 410), (w - 18, 410)], BORDER, 0.7)
         pricing = ((self.snapshot or {}).get("usage") or {}).get("pricing") or {}
@@ -934,37 +964,46 @@ class Widget:
                        CORAL if idx == 0 else MUTED,
                        numeric=item.get("cost") is not None, anchor="rm")
 
-    def _draw_chart(self, d, x, y, width, height, series):
-        values = [max(0, int(_num(item.get("total_tokens"), 0))) for item in series[-7:]]
-        while len(values) < 7:
-            values.insert(0, 0)
-        labels = (series[-7:] if series else [])
-        maximum = max(values) if values else 0
+    def _draw_chart(self, d, x, y, width, height, series, summary):
+        days = series[-7:]
+        days = [None] * (7 - len(days)) + days
+        values = [max(0, int(_num(day.get("total_tokens")))) if day else 0 for day in days]
         scaled = [math.sqrt(value) for value in values]
-        scaled_max = max(scaled) if scaled else 0.0
+        scaled_max = max(scaled)
         for grid in (0.0, 0.5, 1.0):
             yy = y + height - 17 - grid * (height - 25)
-            self._line(d, [(x, yy), (x + width, yy)], "#222A31", 0.5)
+            self._line(d, [(x, yy), (x + width, yy)], BORDER, 0.5)
         bar_w = 27
         step = width / 7.0
+        summary_color = MUTED
         for idx, value in enumerate(values):
-            cx = x + step * idx + step / 2.0
+            left = x + step * idx
+            cx = left + step / 2
             bx1 = cx - bar_w / 2.0
             bx2 = cx + bar_w / 2.0
             track_top = y + 4
             track_bottom = y + height - 16
-            self._rrect(d, bx1, track_top, bx2, track_bottom, 4, fill="#1B2127")
+            day = days[idx]
+            hit = "chart:%d" % idx
+            hot = bool(day) and self._hover_hit == hit
+            if day:
+                self._hit(left, y, left + step, y + height + 3, hit)
+            if hot:
+                summary = "%s  ·  %s tokens  ·  %s 轮" % (
+                    day.get("label") or day.get("date") or "", f"{value:,}", day.get("turns") or 0,
+                )
+                summary_color = CORAL
+            self._rrect(d, bx1, track_top, bx2, track_bottom, 4,
+                        fill=ACCENT_PANEL if hot else PANEL_2)
             fraction = (scaled[idx] / scaled_max) if scaled_max else 0.0
             bar_h = max(4, fraction * (track_bottom - track_top))
-            color = CORAL if idx == 6 else ("#64717B" if idx % 2 else "#4A565F")
+            color = CORAL if hot or idx == 6 else DIM
             self._rrect(d, bx1, track_bottom - bar_h, bx2, track_bottom, 4, fill=color)
-            if idx == 6 and value:
-                self._text(d, cx, track_bottom - bar_h - 7, _short_tokens(value),
-                           6.8, CORAL, numeric=True, anchor="mm")
-            label = "今" if idx == 6 else ((labels[idx].get("weekday") if idx < len(labels) else "")
-                                           if labels else "")
-            self._text(d, cx, y + height - 4, label, 7,
-                       CORAL if idx == 6 else DIM, bold=idx == 6, anchor="mm")
+            label = "今" if idx == 6 else (day or {}).get("weekday", "")
+            self._text(d, cx, y + height - 4, label, 7, color,
+                       bold=hot or idx == 6, anchor="mm")
+        self._text(d, x + width, y - 18, self._fit_text(summary, width - 92, 7.5),
+                   7.5, summary_color, anchor="rm")
 
     def _draw_usage(self, d, w, h):
         current, today, week, model, multiplier = self._usage_parts()
@@ -991,9 +1030,8 @@ class Widget:
         self._line(d, [(18, 174), (w - 18, 174)], BORDER, 0.7)
 
         self._text(d, 18, 194, "每日消耗", 10, TEXT, bold=True)
-        self._text(d, w - 18, 194, "柱高按 token 开方缩放", 7, DIM, anchor="rm")
         series = (self.snapshot.get("usage") or {}).get("series") or []
-        self._draw_chart(d, 18, 214, w - 36, 126, series)
+        self._draw_chart(d, 18, 212, w - 36, 128, series, "柱高按 token 开方缩放")
 
         self._line(d, [(18, 356), (w - 18, 356)], BORDER, 0.7)
         self._text(d, 18, 374, "模型分布", 10, TEXT, bold=True)
@@ -1066,15 +1104,11 @@ class Widget:
             is_current = item.get("id") and item.get("id") == current.get("id")
             if is_current:
                 self._rrect(d, 12, y - 12, w - 12, y + 46, 7,
-                            fill="#1B2025", outline="#332824", width=0.7)
+                            fill=ACCENT_PANEL, outline=BORDER, width=0.7)
                 self._rrect(d, 12, y - 12, 15, y + 46, 1.5, fill=CORAL)
-            d.ellipse(
-                [int(20 * SCALE), int((y + 3) * SCALE),
-                 int(26 * SCALE), int((y + 9) * SCALE)],
-                fill=CORAL if is_current else "#4B555D",
-            )
-            title = self._fit_text(item.get("title") or "未命名对话", 270, 9, bold=True)
-            self._text(d, 34, y + 2, title, 9, TEXT if is_current else "#D7D8D4", bold=True)
+            self._dot(d, 23, y + 6, 3, CORAL if is_current else DIM)
+            title = self._fit_text(item.get("title") or "未命名对话", w - 155, 9, bold=True)
+            self._text(d, 34, y + 2, title, 9, TEXT, bold=True)
             token_count = (item.get("tokens") or {}).get("total_tokens") or 0
             model = _short_model(item.get("model"))
             meta = "%s  ·  %s tokens  ·  %s 轮" % (
@@ -1100,19 +1134,27 @@ class Widget:
             self._text(d, w - 22, y + 24, _short_tokens(token_count) + " tok",
                        7.2, MUTED, numeric=True, anchor="rm")
 
+    def _entry_colors(self):
+        colors = self._colors
+        return {
+            "bg": colors[PANEL_2],
+            "fg": colors[TEXT],
+            "insertbackground": colors[TEXT],
+            "highlightbackground": colors[BORDER],
+            "highlightcolor": colors[CORAL],
+            "selectbackground": colors[CORAL],
+            "selectforeground": colors[ON_ACCENT],
+        }
+
     def _entry(self, key, x, y, width, value, secret=False):
         entry = tk.Entry(
             self.root,
-            bg=PANEL_2,
-            fg=TEXT,
-            insertbackground=TEXT,
             relief="flat",
             bd=0,
             highlightthickness=1,
-            highlightbackground=BORDER,
-            highlightcolor=CORAL,
             font=(FONT_UI, 10),
             show="●" if secret else "",
+            **self._entry_colors(),
         )
         entry.insert(0, "" if value is None else str(value))
         entry.place(x=x, y=y, width=width, height=27)
@@ -1351,7 +1393,7 @@ class Widget:
         self._text(d, 72, 563 + dy, "测试连接", 8.5, TEXT, bold=True, anchor="mm")
         self._hit(18, 546 + dy, 126, 580 + dy, "test")
         self._rrect(d, 136, 546 + dy, 244, 580 + dy, 7, fill=CORAL)
-        self._text(d, 190, 563 + dy, "保存设置", 8.5, "#150D0B", bold=True, anchor="mm")
+        self._text(d, 190, 563 + dy, "保存设置", 8.5, ON_ACCENT, bold=True, anchor="mm")
         self._hit(136, 546 + dy, 244, 580 + dy, "save")
         if self._settings_status:
             self._text(d, 18, 594 + dy, self._fit_text(self._settings_status, w - 36, 7.5),
@@ -1389,8 +1431,8 @@ class Widget:
 
         add_y = 190 if not self.idle_windows else 120 + min(6, len(self.idle_windows)) * 40
         if len(self.idle_windows) < 6:
-            self._rrect(d, 18, add_y, 136, add_y + 32, 7, fill="#201B19",
-                        outline="#594039", width=0.7)
+            self._rrect(d, 18, add_y, 136, add_y + 32, 7, fill=ACCENT_PANEL,
+                        outline=BORDER, width=0.7)
             icon_x, icon_y = 42, add_y + 16
             self._line(d, [(icon_x - 5, icon_y), (icon_x + 5, icon_y)], CORAL, 1.4)
             self._line(d, [(icon_x, icon_y - 5), (icon_x, icon_y + 5)], CORAL, 1.4)
@@ -1405,8 +1447,8 @@ class Widget:
 
     def _draw_time_picker(self, d, w, h):
         index, kind = self._time_pick
-        self._rrect(d, 22, 88, w - 22, 462, 12, fill="#12171C",
-                    outline="#46515A", width=1.0)
+        self._rrect(d, 22, 88, w - 22, 462, 12, fill=PANEL,
+                    outline=BORDER, width=1.0)
         title = "选择开始时间" if kind == "start" else "选择结束时间"
         self._text(d, 38, 112, title, 10, TEXT, bold=True)
         chosen = "%02d:%02d" % (self._time_hour, self._time_minute)
@@ -1421,7 +1463,7 @@ class Widget:
                         fill=CORAL if selected else PANEL_2,
                         outline=None if selected else BORDER, width=0.6)
             self._text(d, x + 22, y + 12.5, "%02d" % value, 8.5,
-                       "#150D0B" if selected else TEXT, numeric=True, anchor="mm")
+                       ON_ACCENT if selected else TEXT, numeric=True, anchor="mm")
             self._hit(x, y, x + 44, y + 25, "tp_h:%d" % value)
 
         self._text(d, 38, 296, "分钟", 7.5, MUTED)
@@ -1434,21 +1476,21 @@ class Widget:
                         fill=CORAL if selected else PANEL_2,
                         outline=None if selected else BORDER, width=0.6)
             self._text(d, x + 22, y + 12.5, "%02d" % value, 8.5,
-                       "#150D0B" if selected else TEXT, numeric=True, anchor="mm")
+                       ON_ACCENT if selected else TEXT, numeric=True, anchor="mm")
             self._hit(x, y, x + 44, y + 25, "tp_m:%d" % value)
 
         self._rrect(d, 38, 404, 166, 438, 7, fill=PANEL_2, outline=BORDER, width=0.6)
         self._text(d, 102, 421, "取消", 8.5, MUTED, anchor="mm")
         self._hit(38, 404, 166, 438, "tp_cancel")
         self._rrect(d, 224, 404, w - 38, 438, 7, fill=CORAL)
-        self._text(d, (224 + w - 38) / 2.0, 421, "确定", 8.5, "#150D0B",
+        self._text(d, (224 + w - 38) / 2.0, 421, "确定", 8.5, ON_ACCENT,
                    bold=True, anchor="mm")
         self._hit(224, 404, w - 38, 438, "tp_ok")
 
     def _draw_provider_menu(self, d, w, h):
-        self._hit(0, 0, w, h, "provider_close")
-        self._rrect(d, 22, 88, w - 22, 480, 12, fill="#12171C",
-                    outline="#46515A", width=1.0)
+        self._hit(0, 56, w, h, "provider_close")
+        self._rrect(d, 22, 88, w - 22, 480, 12, fill=PANEL,
+                    outline=BORDER, width=1.0)
         self._text(d, 38, 112, "计价平台", 10, TEXT, bold=True)
         self._text(d, 38, 132, "自动识别，或手动使用自定义价", 7, DIM)
         cfg = read_config()
@@ -1481,7 +1523,7 @@ class Widget:
                 and key == "custom:" + current_profile
             )
             self._rrect(d, 34, y, w - 34, y + 36, 8,
-                        fill="#241B18" if active else PANEL_2,
+                        fill=ACCENT_PANEL if active else PANEL_2,
                         outline=CORAL if active else BORDER,
                         width=1.0 if active else 0.6)
             self._text(d, 48, y + (11 if custom_profile else 18),
@@ -1512,7 +1554,7 @@ class Widget:
                           "profile_copy:" + profile_key)
                 trash_x, trash_y = w - 48, y + 18
                 self._rrect(d, trash_x - 13, trash_y - 13, trash_x + 13, trash_y + 13,
-                            7, fill="#201B19", outline="#4A302C", width=0.6)
+                            7, fill=ACCENT_PANEL, outline=BORDER, width=0.6)
                 self._line(d, [(trash_x - 4, trash_y - 4), (trash_x + 4, trash_y + 4)],
                            CORAL, 1.2)
                 self._line(d, [(trash_x + 4, trash_y - 4), (trash_x - 4, trash_y + 4)],
@@ -1595,7 +1637,7 @@ class Widget:
                     windows.append("指定日期")
                 self._text(d, 18, 371, self._fit_text(" · ".join(windows), w - 36, 8), 8, MUTED)
             self._rrect(d, 18, 426, w - 18, 466, 7, fill=CORAL)
-            self._text(d, w / 2, 446, "保存单价", 10, "#150D0B", bold=True, anchor="mm")
+            self._text(d, w / 2, 446, "保存单价", 10, ON_ACCENT, bold=True, anchor="mm")
             self._hit(18, 426, w - 18, 466, "model_price_save")
             self._rrect(d, 18, 484, w - 18, 518, 7, fill=PANEL_2,
                         outline=BAD, width=0.6)
@@ -1734,11 +1776,7 @@ class Widget:
         self._rrect(d, x + 127, y - 8, x + 161, y + 8, 8, fill=track_color,
                     outline=BORDER if not enabled else None, width=0.6)
         knob_x = x + 153 if enabled else x + 135
-        d.ellipse(
-            [int((knob_x - 6) * SCALE), int((y - 6) * SCALE),
-             int((knob_x + 6) * SCALE), int((y + 6) * SCALE)],
-            fill=TEXT if enabled else MUTED,
-        )
+        self._dot(d, knob_x, y, 6, INK if enabled else MUTED)
         self._hit(x, y - 13, x + 166, y + 13, name)
 
     def _draw_mini_switch(self, d, x, y, label, enabled, name):
@@ -1747,14 +1785,13 @@ class Widget:
                     fill=MINT if enabled else PANEL_2,
                     outline=BORDER if not enabled else None, width=0.6)
         knob_x = x + 62 if enabled else x + 44
-        d.ellipse(
-            [int((knob_x - 6) * SCALE), int((y - 6) * SCALE),
-             int((knob_x + 6) * SCALE), int((y + 6) * SCALE)],
-            fill=TEXT if enabled else MUTED,
-        )
+        self._dot(d, knob_x, y, 6, INK if enabled else MUTED)
         self._hit(x - 2, y - 10, x + 72, y + 10, name)
 
     def _draw_compact(self, d, w, h):
+        hot = self._hover_hit == "expand"
+        if hot:
+            self._rrect(d, 1, 1, w - 2, h - 2, 8, fill=ACCENT_PANEL)
         bal = self._balance()
         pricing = ((self.snapshot or {}).get("usage") or {}).get("pricing") or {}
         source = pricing.get("current_source")
@@ -1775,21 +1812,21 @@ class Widget:
         amount = self._fit_text(amount, w - 46, 10.5, numeric=True)
         self._text(d, 8, 9 if group else cy, mode, 8.5, mode_color)
         self._text(d, w - 8, 9 if group else cy, amount, 10.5,
-                   "#E4E2DC", numeric=True, anchor="rm")
+                   CORAL if hot else TEXT, numeric=True, anchor="rm")
         if group:
             ratio = "×%g" % _num(pricing.get("multiplier"), 1)
             ratio = self._fit_text(ratio, w - 50, 9, numeric=True)
             ratio_width = _font(9 * SCALE, numeric=True).getlength(ratio) / SCALE
             self._text(d, 8, 23, self._fit_text(group, w - 21 - ratio_width, 9, bold=True),
-                       9, "#DCE2E6", bold=True)
-            self._text(d, w - 8, 23, ratio, 9, "#BCC7CF", numeric=True, anchor="rm")
+                       9, TEXT, bold=True)
+            self._text(d, w - 8, 23, ratio, 9, MUTED, numeric=True, anchor="rm")
         self._hit(0, 0, w, h, "expand")
 
     # --------------------------------------------------------------- rendering
     def _render(self):
         try:
             width, height = self.size
-            self._draw_image(width, height, None)
+            self._draw_image(width, height)
             if not self.compact and self.view == "settings" and getattr(self, "_model_prices", None):
                 self._sync_model_price_entries()
             elif (not self.compact and self.view == "settings"
@@ -1831,6 +1868,7 @@ class Widget:
         ]
         self.compact = True
         self.size = (COMPACT_WIDTH, COMPACT_HEIGHT)
+        self._hover_hit = ""
         self.idle_editor_open = False
         self._provider_menu = False
         self._model_prices = None
@@ -1853,6 +1891,7 @@ class Widget:
         target_y = self.position[1]
         self.compact = False
         self.size = (WIDTH, HEIGHT)
+        self._hover_hit = ""
         self._apply_alpha()
         self.root.geometry("%dx%d" % self.size)
         x, y = self._clamp(target_x, target_y, find_host_window())
@@ -1865,6 +1904,7 @@ class Widget:
         if view not in ("overview", "conversations", "usage", "settings"):
             return
         self.view = view
+        self._hover_hit = ""
         self.idle_editor_open = False
         self._provider_menu = False
         self._model_prices = None
@@ -1880,19 +1920,12 @@ class Widget:
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
         self.canvas.bind("<Button-3>", self._menu)
         self.canvas.bind("<Motion>", self._on_hover)
-        self.canvas.bind("<Leave>", lambda _e: self.canvas.configure(cursor=""))
+        self.canvas.bind("<Leave>", lambda _e: self._set_hover(""))
 
     def _build_menu(self):
-        self.menu = tk.Menu(
-            self.root,
-            tearoff=0,
-            bg=PANEL,
-            fg=TEXT,
-            bd=0,
-            activebackground=CORAL,
-            activeforeground="#160D0B",
-        )
+        self.menu = tk.Menu(self.root, tearoff=0, bd=0)
         self.follow_var = tk.BooleanVar(value=self.follow)
+        self.menu.add_command(command=self._toggle_theme)
         self.menu.add_command(label="立即刷新", command=lambda: self.refresh(force_balance=True))
         self.menu.add_command(label="设置", command=lambda: self.set_view("settings"))
         self.menu.add_command(label="小窗 / 全窗", command=self.toggle_compact)
@@ -1902,6 +1935,32 @@ class Widget:
         self.menu.add_command(label="重新加载界面", command=self._reload)
         self.menu.add_separator()
         self.menu.add_command(label="退出", command=self.quit)
+        self._style_menu()
+
+    def _theme_label(self):
+        return "切换到日间主题" if self.theme == "dark" else "切换到夜间主题"
+
+    def _style_menu(self):
+        colors = self._colors
+        self.menu.configure(bg=colors[PANEL], fg=colors[TEXT],
+                            activebackground=colors[CORAL], activeforeground=colors[ON_ACCENT])
+        self.menu.entryconfigure(0, label=self._theme_label())
+
+    def _toggle_theme(self):
+        theme = "light" if self.theme == "dark" else "dark"
+        try:
+            cfg = read_config(strict=True)
+            cfg["ui"] = dict(cfg.get("ui") or {}, theme=theme)
+            write_config(cfg)
+        except (OSError, ValueError):
+            messagebox.showerror("Token Lens", "无法保存主题设置。", parent=self.root)
+            return
+        self.config = cfg
+        self.theme = theme
+        self._style_menu()
+        for entry in self._entries.values():
+            entry.configure(**self._entry_colors())
+        self._render()
 
     def _toggle_follow(self):
         self.follow = bool(self.follow_var.get())
@@ -1921,8 +1980,19 @@ class Widget:
         return ""
 
     def _on_hover(self, event):
-        hit = self._hit_at(event.x, event.y)
-        self.canvas.configure(cursor="hand2" if hit else "")
+        self._set_hover(self._hit_at(event.x, event.y))
+
+    def _set_hover(self, hit):
+        if self._dragging:
+            return
+        chart = hit.startswith("chart:")
+        self.canvas.configure(cursor="hand2" if hit and not chart else "")
+        visible = hit if chart or hit.startswith(("tab:", "card:")) or hit in (
+            "theme", "refresh", "collapse", "expand"
+        ) else ""
+        if visible != self._hover_hit:
+            self._hover_hit = visible
+            self._render()
 
     def _on_press(self, event):
         hit = self._hit_at(event.x, event.y)
@@ -2064,7 +2134,9 @@ class Widget:
             self.set_compact()
         elif hit == "expand":
             self.set_expanded()
-        elif hit.startswith("tab:"):
+        elif hit == "theme":
+            self._toggle_theme()
+        elif hit.startswith(("tab:", "card:")):
             self.set_view(hit.split(":", 1)[1])
         elif hit == "follow":
             self.follow = not self.follow
@@ -2442,7 +2514,7 @@ class Widget:
             )
             self.root.after(0, lambda: self._apply(data, ""))
         except Exception as exc:  # noqa: BLE001
-            self.root.after(0, lambda: self._apply(None, str(exc)))
+            self.root.after(0, lambda error=str(exc): self._apply(None, error))
 
     def _apply(self, data, error):
         self.busy = False
@@ -2726,7 +2798,10 @@ class Widget:
         self._render()
 
     def _persist_ui(self):
-        cfg = read_config()
+        try:
+            cfg = read_config(strict=True)
+        except (OSError, ValueError):
+            return
         ui = dict(cfg.get("ui") or {})
         ui["pos"] = list(self.position)
         ui["compact_pos"] = list(self.compact_pos)

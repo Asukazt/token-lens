@@ -334,6 +334,7 @@ class CompactLegibilityTests(unittest.TestCase):
     def make_app(self, group, multiplier=0.2):
         app = widget.Widget.__new__(widget.Widget)
         app.compact, app._hits = True, []
+        app.theme, app._hover_hit = "dark", ""
         app._balance = lambda: {"symbol": "$", "total": 5.48}
         app.snapshot = {"usage": {"pricing": {
             "profile_name": group, "multiplier": multiplier, "current_source": "configured",
@@ -343,7 +344,7 @@ class CompactLegibilityTests(unittest.TestCase):
     def test_group_and_multiplier_use_readable_fixed_fonts_without_resizing(self):
         app = self.make_app("A very long group name that needs truncation")
         app._text = Mock()
-        image = Image.new("RGB", (236, 60), widget.INK)
+        image = Image.new("RGB", (236, 60), app._colors[widget.INK])
         app._draw_compact(ImageDraw.Draw(image), 118, 30)
         calls = app._text.call_args_list
         group = next(call for call in calls if str(call.args[3]).startswith("A very"))
@@ -359,7 +360,7 @@ class CompactLegibilityTests(unittest.TestCase):
             for multiplier in (0, 0.2, 1, 100, 0.000001):
                 with self.subTest(group=group, multiplier=multiplier):
                     app = self.make_app(group, multiplier)
-                    image = Image.new("RGB", (236, 60), widget.INK)
+                    image = Image.new("RGB", (236, 60), app._colors[widget.INK])
                     draw = ImageDraw.Draw(image)
                     app._text = Mock()
                     app._draw_compact(draw, 118, 30)
