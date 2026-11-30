@@ -21,12 +21,17 @@ from decimal import Decimal
 from functools import lru_cache
 from tkinter import messagebox, simpledialog
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import server  # noqa: E402
+from widget_theme import (  # noqa: E402
+    ACCENT_PANEL, BAD, BORDER, CARD_BORDER, CHART_ACTIVE, CHART_BASE, CHART_OUTLINE,
+    CORAL, DIM, DISTRIBUTION_SECONDARY, DISTRIBUTION_TERTIARY, GOLD, INK, MINT,
+    MUTED, ON_ACCENT, PALETTES, PANEL, PANEL_2, SWITCH_KNOB, TEXT, TEXTURE, TRANSPARENT,
+)
 
 CONFIG_PATH = os.path.join(HERE, "config.json")
 LOG_PATH = os.path.join(HERE, "widget.log")
@@ -42,39 +47,6 @@ SCALE = 2
 CHART_LOG_RATIO = 100
 CHART_MIN_BAR_HEIGHT = 3
 COST_ALERT_THRESHOLD = {"CNY": 10, "USD": 1.5}
-
-TRANSPARENT = "#010203"
-INK = "ink"
-PANEL = "panel"
-PANEL_2 = "panel_2"
-BORDER = "border"
-TEXT = "text"
-MUTED = "muted"
-DIM = "dim"
-CORAL = "accent"
-ACCENT_PANEL = "accent_panel"
-ON_ACCENT = "on_accent"
-MINT = "success"
-GOLD = "warning"
-BLUE = "info"
-BAD = "error"
-
-PALETTES = {
-    "dark": {
-        INK: "#13171D", "background_end": "#11151B", PANEL: "#1B222B",
-        PANEL_2: "#252E39", BORDER: "#384552", TEXT: "#F2F5F8",
-        MUTED: "#B0BCCA", DIM: "#94A3B4", CORAL: "#FFA384",
-        ACCENT_PANEL: "#362722", ON_ACCENT: "#27150F", MINT: "#79DCB6",
-        GOLD: "#F3CA7D", BLUE: "#9BBEFF", BAD: "#FF9CA5",
-    },
-    "light": {
-        INK: "#FCFAF6", "background_end": "#F1F3F6", PANEL: "#FFFEFC",
-        PANEL_2: "#EBEFF4", BORDER: "#C7CFD9", TEXT: "#1D2937",
-        MUTED: "#4B5B6E", DIM: "#576578", CORAL: "#A53825",
-        ACCENT_PANEL: "#FAEBE3", ON_ACCENT: "#FFFFFF", MINT: "#14654E",
-        GOLD: "#795312", BLUE: "#2D5CA0", BAD: "#A52F3B",
-    },
-}
 
 FONT_CN = "C:/Windows/Fonts/msyh.ttc"
 FONT_CN_BOLD = "C:/Windows/Fonts/msyhbd.ttc"
@@ -569,7 +541,7 @@ class Widget:
             [0, 0, w - 1, h - 1],
             radius=radius * SCALE,
             outline=self._colors[BORDER],
-            width=max(1, SCALE // 2),
+            width=max(1, int(CARD_BORDER * SCALE)),
         )
         # Apply the Windows color key after scaling so the corners stay transparent.
         mask = Image.new("L", (width, height), 0)
@@ -585,12 +557,10 @@ class Widget:
     @lru_cache(maxsize=4)
     def _background(w, h, theme, texture):
         colors = PALETTES[theme]
-        gradient = Image.linear_gradient("L").resize((w, h))
-        img = ImageOps.colorize(gradient, colors[INK], colors["background_end"])
+        img = Image.new("RGB", (w, h), colors[INK])
         if texture:
             overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
             od = ImageDraw.Draw(overlay)
-            wave = (77, 92, 112, 12) if theme == "light" else (170, 194, 221, 12)
             for line_no in range(11):
                 base_y = (h * (0.11 + line_no * 0.075))
                 points = []
@@ -598,11 +568,11 @@ class Widget:
                     y = base_y + math.sin(x / (95 * SCALE) + line_no * 0.85) * (14 * SCALE)
                     y += math.sin(x / (41 * SCALE) + line_no) * (4 * SCALE)
                     points.append((x, y))
-                od.line(points, fill=wave, width=1)
+                od.line(points, fill=colors[TEXTURE], width=1)
             img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
         return img
 
-    def _rrect(self, d, x1, y1, x2, y2, radius, fill=None, outline=None, width=1):
+    def _rrect(self, d, x1, y1, x2, y2, radius, fill=None, outline=None, width=CARD_BORDER):
         colors = self._colors
         d.rounded_rectangle(
             [int(x1 * SCALE), int(y1 * SCALE), int(x2 * SCALE), int(y2 * SCALE)],
@@ -933,11 +903,11 @@ class Widget:
         if pricing.get("current_source") == "idle":
             price_label, price_color = "闲时价", GOLD
         elif configured:
-            price_label, price_color = "标准价", MINT
+            price_label, price_color = "标准价", MUTED
         elif pricing.get("provider") == "custom":
             price_label, price_color = "自定义", GOLD
         elif official:
-            price_label, price_color = "官方价", MINT
+            price_label, price_color = "官方价", MUTED
         elif model in server.REFERENCE_PRICES:
             price_label, price_color = "参考价", MUTED
         else:
@@ -1043,7 +1013,7 @@ class Widget:
                 detail = f"{value:,} tokens  ·  {day.get('turns') or 0} 轮" if recorded else "无记录"
                 summary = f"{date_label}  ·  {detail}"
                 summary_color = CORAL
-            color = CORAL if hot or idx == 6 else DIM
+            color = CHART_ACTIVE if idx == 6 else CHART_BASE
             if value:
                 bar_top = track_bottom - max(CHART_MIN_BAR_HEIGHT, fraction * plot_height)
                 self._rrect(d, bx1, bar_top, bx2, track_bottom, 4, fill=color)
@@ -1054,12 +1024,12 @@ class Widget:
             else:
                 for row in range(track_top, track_bottom, 6):
                     for bx in (bx1, bx2):
-                        self._line(d, [(bx, row), (bx, min(row + 3, track_bottom))], BORDER, 0.5)
+                        self._line(d, [(bx, row), (bx, min(row + 3, track_bottom))], CHART_OUTLINE, 0.5)
                 for bx in range(math.ceil(bx1), math.floor(bx2), 6):
                     for row in (track_top, track_bottom):
-                        self._line(d, [(bx, row), (min(bx + 3, bx2), row)], BORDER, 0.5)
+                        self._line(d, [(bx, row), (min(bx + 3, bx2), row)], CHART_OUTLINE, 0.5)
             label = "今" if idx == 6 else (day or {}).get("weekday", "")
-            self._text(d, cx, y + height - 4, label, 7, color if recorded else DIM,
+            self._text(d, cx, y + height - 4, label, 7, CORAL if recorded and (hot or idx == 6) else DIM,
                        bold=hot or idx == 6, anchor="mm")
         if summary:
             self._text(d, x + width, y - 18,
@@ -1102,7 +1072,7 @@ class Widget:
             self._text(d, 18, 397, "暂无可分配费用", 8.5, DIM)
         else:
             self._text(d, w - 18, 374, "已知估费占比", 7.5, DIM, anchor="rm")
-        colors = (CORAL, MINT, GOLD, BLUE)
+        colors = (CORAL, DISTRIBUTION_SECONDARY, DISTRIBUTION_TERTIARY)
         for idx, (item, cost, share) in enumerate(shares):
             y = 395 + idx * 22
             label = self._fit_text(item.get("model_name") or item.get("model"), w - 170, 8.5)
@@ -1113,10 +1083,10 @@ class Widget:
             self._text(d, w - 18, y, "%d%%  ·  %s" % (
                 share, cost_text
             ), 7.5, MUTED, numeric=cost_text != "未设价", anchor="rm")
-            self._rrect(d, 18, y + 9, w - 18, y + 12, 1.5, fill=PANEL)
+            self._rrect(d, 18, y + 9, w - 18, y + 12, 1.5, fill=PANEL_2)
             if share:
                 self._rrect(d, 18, y + 9, 18 + (w - 36) * share / 100, y + 12, 1.5,
-                            fill=colors[idx % len(colors)])
+                            fill=colors[min(idx, len(colors) - 1)])
 
         self._line(d, [(18, 506), (w - 18, 506)], BORDER, 0.7)
         self._text(d, 18, 524, "最近轮次", 10, TEXT, bold=True)
@@ -1168,7 +1138,7 @@ class Widget:
             is_current = item.get("id") and item.get("id") == current.get("id")
             if is_current:
                 self._rrect(d, 12, y - 12, w - 12, y + 46, 7,
-                            fill=ACCENT_PANEL, outline=BORDER, width=0.7)
+                            fill=ACCENT_PANEL, outline=BORDER)
                 self._rrect(d, 12, y - 12, 15, y + 46, 1.5, fill=CORAL)
             self._dot(d, 23, y + 6, 3, CORAL if is_current else DIM)
             title = self._fit_text(item.get("title") or "未命名对话", w - 155, 9, bold=True)
@@ -1411,7 +1381,7 @@ class Widget:
             source_color = GOLD
         elif catalog.get("label"):
             source_text = "%s 官方价%s" % (catalog["label"], (" · " + stamp) if stamp else "")
-            source_color = MINT
+            source_color = MUTED
         else:
             source_text, source_color = "未识别平台 · 点此选择", CORAL
         self._text(d, 18, 322 + dy, self._fit_text(source_text, w - 36, 7.5),
@@ -1513,8 +1483,7 @@ class Widget:
 
     def _draw_time_picker(self, d, w, h):
         index, kind = self._time_pick
-        self._rrect(d, 22, 88, w - 22, 462, 12, fill=PANEL,
-                    outline=BORDER, width=1.0)
+        self._rrect(d, 22, 88, w - 22, 462, 12, fill=PANEL, outline=BORDER)
         title = "选择开始时间" if kind == "start" else "选择结束时间"
         self._text(d, 38, 112, title, 10, TEXT, bold=True)
         chosen = "%02d:%02d" % (self._time_hour, self._time_minute)
@@ -1555,8 +1524,7 @@ class Widget:
 
     def _draw_provider_menu(self, d, w, h):
         self._hit(0, 56, w, h, "provider_close")
-        self._rrect(d, 22, 88, w - 22, 480, 12, fill=PANEL,
-                    outline=BORDER, width=1.0)
+        self._rrect(d, 22, 88, w - 22, 480, 12, fill=PANEL, outline=BORDER)
         self._text(d, 38, 112, "计价平台", 10, TEXT, bold=True)
         self._text(d, 38, 132, "自动识别，或手动使用自定义价", 7, DIM)
         cfg = read_config()
@@ -1838,20 +1806,20 @@ class Widget:
 
     def _draw_switch_row(self, d, x, y, label, enabled, name):
         self._text(d, x, y, label, 8, MUTED)
-        track_color = MINT if enabled else PANEL_2
+        track_color = CORAL if enabled else CHART_BASE
         self._rrect(d, x + 127, y - 8, x + 161, y + 8, 8, fill=track_color,
                     outline=BORDER if not enabled else None, width=0.6)
         knob_x = x + 153 if enabled else x + 135
-        self._dot(d, knob_x, y, 6, INK if enabled else MUTED)
+        self._dot(d, knob_x, y, 6, ON_ACCENT if enabled else SWITCH_KNOB)
         self._hit(x, y - 13, x + 166, y + 13, name)
 
     def _draw_mini_switch(self, d, x, y, label, enabled, name):
         self._text(d, x, y, label, 7.5, MUTED)
         self._rrect(d, x + 36, y - 8, x + 70, y + 8, 8,
-                    fill=MINT if enabled else PANEL_2,
+                    fill=CORAL if enabled else CHART_BASE,
                     outline=BORDER if not enabled else None, width=0.6)
         knob_x = x + 62 if enabled else x + 44
-        self._dot(d, knob_x, y, 6, INK if enabled else MUTED)
+        self._dot(d, knob_x, y, 6, ON_ACCENT if enabled else SWITCH_KNOB)
         self._hit(x - 2, y - 10, x + 72, y + 10, name)
 
     def _draw_compact(self, d, w, h):
@@ -2144,7 +2112,7 @@ class Widget:
         self._pending_base = ""
         self._clear_entries()
         self._settings_status = message
-        self._settings_status_color = MINT
+        self._settings_status_color = TEXT
         snapshot = getattr(self, "snapshot", None)
         if snapshot and snapshot.get("usage"):
             pricing = server._price_config(cfg)
@@ -2785,7 +2753,7 @@ class Widget:
             self._settings_status = "已保存，价格用官方价"
         else:
             self._settings_status = "已保存，正在刷新"
-        self._settings_status_color = MINT
+        self._settings_status_color = TEXT
         self.apply_config(cfg)
         self.root.after(1800, self._clear_settings_status)
 
