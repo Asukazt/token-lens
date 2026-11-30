@@ -17,6 +17,7 @@ import traceback
 import tkinter as tk
 import tkinter.font as tkfont
 from datetime import date, datetime
+from decimal import Decimal
 from functools import lru_cache
 from tkinter import messagebox, simpledialog
 
@@ -38,6 +39,9 @@ COMPACT_WIDTH, COMPACT_HEIGHT = 118, 30
 MARGIN = 16
 EDGE = 7
 SCALE = 2
+CHART_LOG_RATIO = 100
+CHART_MIN_BAR_HEIGHT = 3
+COST_ALERT_THRESHOLD = {"CNY": 10, "USD": 1.5}
 
 TRANSPARENT = "#010203"
 INK = "ink"
@@ -246,10 +250,37 @@ def _short_tokens(value):
     return str(value)
 
 
-def _money(value, digits=2):
-    if value is None:
-        return "--"
-    return ("%%.%df" % digits) % float(value)
+def _chart_tokens(value):
+    if value >= 100_000:
+        return f"{value / 1_000_000:.1f}M"
+    if value >= 1_000:
+        return f"{value / 1_000:.1f}K"
+    return f"{value:.1f}".removesuffix(".0")
+
+
+def _cost_color(value, currency):
+    return BAD if value > COST_ALERT_THRESHOLD.get(currency, 5) else TEXT
+
+
+def _model_cost_shares(models):
+    ranked = [(item, Decimal(str(item.get("cost") or 0))) for item in models]
+    ranked.sort(key=lambda row: row[1], reverse=True)
+    total = sum(cost for _, cost in ranked)
+    if not total:
+        return []
+    rows = ranked[:4]
+    if len(ranked) > 4:
+        rest = ranked[4:]
+        rows.append((
+            {"model_name": "其他", "cost_known": all(item.get("cost_known", True) for item, _ in rest)},
+            sum(cost for _, cost in rest),
+        ))
+    parts = [divmod(cost * 100, total) for _, cost in rows]
+    shares = [int(whole) for whole, _ in parts]
+    by_remainder = sorted(range(len(rows)), key=lambda idx: parts[idx][1], reverse=True)
+    for idx in by_remainder[:100 - sum(shares)]:
+        shares[idx] += 1
+    return [(item, cost, share) for (item, cost), share in zip(rows, shares)]
 
 
 def _short_model(name):
@@ -730,18 +761,16 @@ class Widget:
             self._text(d, x, y0 + 33, label, 8, color, bold=active, anchor="mm")
             self._hit(left, y0, left + step, h - 8, hit)
 
-    def _balance(self):
-        data = self.snapshot or {}
+    def _balance(self, data=None):
+        data = (self.snapshot or {}) if data is None else data
         relay = data.get("relay") or {}
         coupons = data.get("coupons") or []
         aliyun = data.get("aliyun") or {}
         if relay and relay.get("remaining") is not None:
-            currency = relay.get("currency") or "USD"
-            symbol = "¥" if currency == "CNY" else "$"
             total = _num(relay.get("remaining"))
             granted = _num(relay.get("granted"), 0)
             return {
-                "symbol": symbol,
+                "currency": relay.get("currency"),
                 "total": total,
                 "granted": granted,
                 "label": "API 额度",
@@ -756,7 +785,7 @@ class Widget:
             expiry = min(expiries) if expiries else ""
             student = any("学生" in (item.get("name") or "") for item in coupons)
             return {
-                "symbol": "¥",
+                "currency": "CNY",
                 "total": total,
                 "granted": nominal,
                 "label": "可用余额",
@@ -769,7 +798,7 @@ class Widget:
         if aliyun:
             total = _num(aliyun.get("available"), _num(aliyun.get("cash")))
             return {
-                "symbol": "¥",
+                "currency": aliyun.get("currency"),
                 "total": total,
                 "granted": 0,
                 "label": "账户余额",
@@ -778,7 +807,7 @@ class Widget:
                 "ratio": None,
             }
         return {
-            "symbol": "¥",
+            "currency": None,
             "total": None,
             "granted": 0,
             "label": "可用余额",
@@ -804,6 +833,8 @@ class Widget:
 
     def _draw_overview(self, d, w, h):
         bal = self._balance()
+        currency = server.ESTIMATED_COST_CURRENCY
+        show_cost = bal["total"] is None or bal["currency"] == currency
         current, today, week, model, multiplier = self._usage_parts()
         current_tokens = (current.get("tokens") or {})
         today_tokens = (today.get("tokens") or {})
@@ -822,9 +853,13 @@ class Widget:
             status, status_color = "上次余额", DIM
         self._text(d, right, 84, status, 8, status_color, bold=True, anchor="rm")
 
-        amount = "%s%s" % (bal["symbol"], _money(bal["total"]))
-        self._text(d, x, 114, self._fit_text(amount, right - x, 34, numeric=True),
-                   34, TEXT, bold=True, numeric=True)
+        amount, _, currency_label = server.format_money(bal["total"], bal["currency"]).partition(" ")
+        label_width = _font(12 * SCALE).getlength(currency_label) / SCALE
+        amount = self._fit_text(amount, right - x - label_width - 8, 34, numeric=True)
+        self._text(d, x, 114, amount, 34, TEXT, bold=True, numeric=bool(currency_label))
+        if currency_label:
+            amount_width = _font(34 * SCALE, numeric=True).getlength(amount) / SCALE
+            self._text(d, x + amount_width + 8, 121, currency_label, 12, DIM)
         expiry_days = _days_left(bal["expiry"]) if bal.get("expiry") else None
         expiry_text = ("剩 %d 天" % expiry_days) if expiry_days is not None and expiry_days >= 0 else ""
         detail = self._fit_text(bal["detail"], right - x - (72 if expiry_text else 0), 9)
@@ -840,16 +875,11 @@ class Widget:
                 self._rrect(d, x, 155, x + max(4, (right - x) * fraction), 159, 2,
                             fill=CORAL)
             self._text(d, x, 171, "%d%% 可用" % round(fraction * 100), 8, DIM)
-        history = (self.snapshot or {}).get("balance_history") or {}
-        observed = _num(history.get("day_delta"), 0.0)
-        observation = ("观测 -¥%.2f" % abs(observed)) if observed < -0.004 else ""
         pricing = ((self.snapshot or {}).get("usage") or {}).get("pricing") or {}
         group = pricing.get("profile_name") or ""
         right_hint = (group + " · " if group else "") + "倍率 %g×" % multiplier
         if pricing.get("profile_ambiguous"):
             right_hint = "请选择计价分组"
-        elif observation and not group:
-            right_hint = observation + " · " + right_hint
         self._text(d, right, 171, self._fit_text(right_hint, w - 132, 8),
                    8, DIM, anchor="rm")
 
@@ -865,30 +895,28 @@ class Widget:
             self._hit(left, 193, edge, 260, hit)
         left_x, right_x = 27, middle + 17
         self._text(d, left_x, 207, "本对话 · 估", 8, MUTED)
-        current_cost = ("¥" + _money(current.get("cost"), 3)
-                        if current.get("cost_known", False) else "未设价")
-        self._text(d, left_x, 228, current_cost, 17 if current.get("cost_known", False) else 14,
-                   TEXT, bold=True, numeric=current.get("cost_known", False))
+        current_known = show_cost and current.get("cost_known", False)
+        current_cost = server.format_money(current.get("cost"), currency, digits=3) if current_known else "未设价"
+        self._text(d, left_x, 228, current_cost if show_cost else "币种不同", 17 if current_known else 14,
+                   TEXT, bold=True, numeric=current_known)
         self._text(d, left_x, 247, "%s tokens · %s 轮" % (
             _short_tokens(current_tokens.get("total_tokens")), current.get("turns") or 0
         ), 7.5, DIM)
         self._text(d, right_x, 207, "今日 · 估", 8, MUTED)
         today_prefix = "" if today.get("cost_known", True) else "≥"
-        self._text(d, right_x, 228, today_prefix + "¥" + _money(today.get("cost"), 2),
-                   19, TEXT, bold=True, numeric=True)
+        today_cost = today_prefix + server.format_money(today.get("cost"), currency)
+        self._text(d, right_x, 228, today_cost if show_cost else "币种不同",
+                   19 if show_cost else 14, TEXT, bold=True, numeric=show_cost)
         self._text(d, right_x, 247, "%s tokens · %s 轮" % (
             _short_tokens(today_tokens.get("total_tokens")), today.get("turns") or 0
         ), 7.5, DIM)
 
-        self._text(d, 18, 278, "近 7 天", 10, TEXT, bold=True)
         week_prefix = "" if week.get("cost_known", True) else "≥"
-        summary = "%s tokens  ·  %s¥%s" % (
-            _short_tokens((week.get("tokens") or {}).get("total_tokens")),
-            week_prefix,
-            _money(week.get("cost"), 2),
-        )
+        summary = _short_tokens((week.get("tokens") or {}).get("total_tokens")) + " tokens"
+        if show_cost and week.get("cost") is not None:
+            summary += "  ·  " + week_prefix + server.format_money(week["cost"], currency)
         series = ((self.snapshot or {}).get("usage") or {}).get("series") or []
-        self._draw_chart(d, 18, 296, w - 36, 94, series, summary)
+        self._draw_chart(d, 18, 296, w - 36, 94, series, "近 7 天", summary)
 
         self._line(d, [(18, 410), (w - 18, 410)], BORDER, 0.7)
         pricing = ((self.snapshot or {}).get("usage") or {}).get("pricing") or {}
@@ -941,7 +969,7 @@ class Widget:
 
         self._line(d, [(18, 489), (w - 18, 489)], BORDER, 0.7)
         self._text(d, 18, 505, "最近轮次", 9, TEXT, bold=True)
-        self._text(d, w - 18, 505, "费用均为估算", 7, DIM, anchor="rm")
+        self._text(d, w - 18, 505, "费用均为估算" if show_cost else "估费见用量页", 7, DIM, anchor="rm")
         rows = ((self.snapshot or {}).get("usage") or {}).get("recent_turns") or []
         for idx, item in enumerate(rows[:2]):
             y = 528 + idx * 28
@@ -958,55 +986,89 @@ class Widget:
             usage = item.get("usage") or {}
             self._text(d, 250, y, _short_tokens(usage.get("total_tokens")) + " tok",
                        7.5, DIM, anchor="rm")
-            cost_text = ("¥" + _money(item.get("cost"), 3)
-                         if item.get("cost") is not None else "未设价")
-            self._text(d, w - 18, y, cost_text, 8.5,
-                       CORAL if idx == 0 else MUTED,
-                       numeric=item.get("cost") is not None, anchor="rm")
+            if show_cost:
+                cost = item.get("cost")
+                cost_text = server.format_money(cost, currency, digits=3) if cost is not None else "未设价"
+                self._text(d, w - 18, y, cost_text, 8.5, CORAL if idx == 0 else MUTED,
+                           numeric=cost is not None, anchor="rm")
 
-    def _draw_chart(self, d, x, y, width, height, series, summary):
+    def _draw_chart(self, d, x, y, width, height, series, title, summary=""):
         days = series[-7:]
         days = [None] * (7 - len(days)) + days
         values = [max(0, int(_num(day.get("total_tokens")))) if day else 0 for day in days]
-        scaled = [math.sqrt(value) for value in values]
-        scaled_max = max(scaled)
-        for grid in (0.0, 0.5, 1.0):
-            yy = y + height - 17 - grid * (height - 25)
-            self._line(d, [(x, yy), (x + width, yy)], BORDER, 0.5)
+        maximum = max(values)
+        minimum = min((value for value in values if value > 0), default=1)
+        logarithmic = maximum > CHART_LOG_RATIO * minimum
+        if logarithmic:
+            title += "（对数刻度）"
+            low = math.floor(math.log10(minimum))
+            high = math.log10(maximum)
+            fractions = [(math.log10(value) - low) / (high - low) if value else 0
+                         for value in values]
+            ticks = (10 ** low, 10 ** ((low + high) / 2), maximum)
+        else:
+            axis_max = max(2, maximum)
+            fractions = [value / axis_max for value in values]
+            ticks = (0, axis_max / 2, axis_max)
+
+        self._text(d, x, y - 18, title, 10, TEXT, bold=True)
+        title_width = _font(self._display_size(10) * SCALE, bold=True).getlength(title) / SCALE
+        tick_labels = [_chart_tokens(value) for value in ticks]
+        axis_font = _font(self._display_size(7) * SCALE, numeric=True)
+        axis_right = x + max(axis_font.getlength(label) for label in tick_labels) / SCALE
+        plot_left = axis_right + 6
+        track_top, track_bottom = y + 15, y + height - 16
+        plot_height = track_bottom - track_top
+        for index, label in enumerate(tick_labels):
+            yy = track_bottom - index * plot_height / 2
+            self._line(d, [(plot_left, yy), (x + width, yy)], BORDER, 0.5)
+            self._text(d, axis_right, yy, label, 7, DIM, numeric=True, anchor="rm")
+
         bar_w = 27
-        step = width / 7.0
+        step = (x + width - plot_left) / 7
         summary_color = MUTED
-        for idx, value in enumerate(values):
-            left = x + step * idx
+        for idx, (value, fraction) in enumerate(zip(values, fractions)):
+            left = plot_left + step * idx
             cx = left + step / 2
             bx1 = cx - bar_w / 2.0
             bx2 = cx + bar_w / 2.0
-            track_top = y + 4
-            track_bottom = y + height - 16
             day = days[idx]
             hit = "chart:%d" % idx
             hot = bool(day) and self._hover_hit == hit
+            recorded = bool(value or (day and day.get("turns")))
             if day:
                 self._hit(left, y, left + step, y + height + 3, hit)
             if hot:
-                summary = "%s  ·  %s tokens  ·  %s 轮" % (
-                    day.get("label") or day.get("date") or "", f"{value:,}", day.get("turns") or 0,
-                )
+                date_label = day.get("label") or day.get("date") or ""
+                detail = f"{value:,} tokens  ·  {day.get('turns') or 0} 轮" if recorded else "无记录"
+                summary = f"{date_label}  ·  {detail}"
                 summary_color = CORAL
-            self._rrect(d, bx1, track_top, bx2, track_bottom, 4,
-                        fill=ACCENT_PANEL if hot else PANEL_2)
-            fraction = (scaled[idx] / scaled_max) if scaled_max else 0.0
-            bar_h = max(4, fraction * (track_bottom - track_top))
             color = CORAL if hot or idx == 6 else DIM
-            self._rrect(d, bx1, track_bottom - bar_h, bx2, track_bottom, 4, fill=color)
+            if value:
+                bar_top = track_bottom - max(CHART_MIN_BAR_HEIGHT, fraction * plot_height)
+                self._rrect(d, bx1, bar_top, bx2, track_bottom, 4, fill=color)
+                self._text(d, cx, bar_top - 7, _chart_tokens(value), 7, TEXT,
+                           numeric=True, anchor="mm")
+            elif recorded:
+                self._rrect(d, bx1, track_bottom - 2, bx2, track_bottom, 1, fill=color)
+            else:
+                for row in range(track_top, track_bottom, 6):
+                    for bx in (bx1, bx2):
+                        self._line(d, [(bx, row), (bx, min(row + 3, track_bottom))], BORDER, 0.5)
+                for bx in range(math.ceil(bx1), math.floor(bx2), 6):
+                    for row in (track_top, track_bottom):
+                        self._line(d, [(bx, row), (min(bx + 3, bx2), row)], BORDER, 0.5)
             label = "今" if idx == 6 else (day or {}).get("weekday", "")
-            self._text(d, cx, y + height - 4, label, 7, color,
+            self._text(d, cx, y + height - 4, label, 7, color if recorded else DIM,
                        bold=hot or idx == 6, anchor="mm")
-        self._text(d, x + width, y - 18, self._fit_text(summary, width - 92, 7.5),
-                   7.5, summary_color, anchor="rm")
+        if summary:
+            self._text(d, x + width, y - 18,
+                       self._fit_text(summary, width - title_width - 10, 7.5),
+                       7.5, summary_color, anchor="rm")
 
     def _draw_usage(self, d, w, h):
         current, today, week, model, multiplier = self._usage_parts()
+        currency = server.ESTIMATED_COST_CURRENCY
         today_usage = today.get("tokens") or {}
         week_usage = week.get("tokens") or {}
         self._text(d, 18, 77, "用量", 17, TEXT, bold=True)
@@ -1014,7 +1076,7 @@ class Widget:
                    8, DIM)
         self._text(d, 18, 108, "今日估算", 8, MUTED)
         today_prefix = "" if today.get("cost_known", True) else "≥"
-        self._text(d, 18, 132, today_prefix + "¥" + _money(today.get("cost"), 3), 25, TEXT,
+        self._text(d, 18, 132, today_prefix + server.format_money(today.get("cost"), currency, digits=3), 25, TEXT,
                    bold=True, numeric=True)
         self._text(d, 18, 155, "%s tokens · %s 轮" % (
             _short_tokens(today_usage.get("total_tokens")), today.get("turns") or 0
@@ -1022,37 +1084,39 @@ class Widget:
         self._line(d, [(w / 2.0, 101), (w / 2.0, 158)], BORDER, 0.7)
         self._text(d, w / 2.0 + 16, 108, "本周估算", 8, MUTED)
         week_prefix = "" if week.get("cost_known", True) else "≥"
-        self._text(d, w / 2.0 + 16, 132, week_prefix + "¥" + _money(week.get("cost"), 3),
+        self._text(d, w / 2.0 + 16, 132, week_prefix + server.format_money(week.get("cost"), currency, digits=3),
                    25, TEXT, bold=True, numeric=True)
         self._text(d, w / 2.0 + 16, 155, "%s tokens · %s 轮" % (
             _short_tokens(week_usage.get("total_tokens")), week.get("turns") or 0
         ), 8, MUTED)
         self._line(d, [(18, 174), (w - 18, 174)], BORDER, 0.7)
 
-        self._text(d, 18, 194, "每日消耗", 10, TEXT, bold=True)
         series = (self.snapshot.get("usage") or {}).get("series") or []
-        self._draw_chart(d, 18, 212, w - 36, 128, series, "柱高按 token 开方缩放")
+        self._draw_chart(d, 18, 212, w - 36, 128, series, "每日消耗")
 
         self._line(d, [(18, 356), (w - 18, 356)], BORDER, 0.7)
         self._text(d, 18, 374, "模型分布", 10, TEXT, bold=True)
         models = (self.snapshot.get("usage") or {}).get("models") or []
-        total_tokens = max(1, sum(_num((item.get("tokens") or {}).get("total_tokens"))
-                                  for item in models))
+        shares = _model_cost_shares(models)
+        if not shares:
+            self._text(d, 18, 397, "暂无可分配费用", 8.5, DIM)
+        else:
+            self._text(d, w - 18, 374, "已知估费占比", 7.5, DIM, anchor="rm")
         colors = (CORAL, MINT, GOLD, BLUE)
-        for idx, item in enumerate(models[:3]):
-            y = 397 + idx * 33
-            tokens = _num((item.get("tokens") or {}).get("total_tokens"))
-            share = tokens / total_tokens
-            label = self._fit_text(item.get("model_name") or item.get("model"), 205, 8.5)
+        for idx, (item, cost, share) in enumerate(shares):
+            y = 395 + idx * 22
+            label = self._fit_text(item.get("model_name") or item.get("model"), w - 170, 8.5)
             self._text(d, 18, y, label, 8.5, TEXT)
-            cost_text = ("¥" + _money(item.get("cost"), 3)
-                         if item.get("cost_known", True) else "未设价")
+            cost_text = server.format_money(cost, currency, digits=3)
+            if not item.get("cost_known", True):
+                cost_text = "≥" + cost_text if cost else "未设价"
             self._text(d, w - 18, y, "%d%%  ·  %s" % (
-                round(share * 100), cost_text
-            ), 7.5, MUTED, anchor="rm")
+                share, cost_text
+            ), 7.5, MUTED, numeric=cost_text != "未设价", anchor="rm")
             self._rrect(d, 18, y + 9, w - 18, y + 12, 1.5, fill=PANEL)
-            self._rrect(d, 18, y + 9, 18 + (w - 36) * share, y + 12, 1.5,
-                        fill=colors[idx % len(colors)])
+            if share:
+                self._rrect(d, 18, y + 9, 18 + (w - 36) * share / 100, y + 12, 1.5,
+                            fill=colors[idx % len(colors)])
 
         self._line(d, [(18, 506), (w - 18, 506)], BORDER, 0.7)
         self._text(d, 18, 524, "最近轮次", 10, TEXT, bold=True)
@@ -1065,9 +1129,9 @@ class Widget:
                 time_text = datetime.fromisoformat(at).strftime("%m/%d %H:%M")
             except ValueError:
                 time_text = "--"
-            title = self._fit_text(item.get("title") or "未命名对话", 270, 8)
+            title = self._fit_text(item.get("title") or "未命名对话", w - 142, 8)
             self._text(d, 18, y, title, 8, TEXT)
-            cost_text = ("¥" + _money(item.get("cost"), 3)
+            cost_text = (server.format_money(item["cost"], currency, digits=3)
                          if item.get("cost") is not None else "未设价")
             self._text(d, w - 18, y, cost_text, 8, CORAL if item.get("cost") is not None else MUTED,
                        numeric=item.get("cost") is not None, anchor="rm")
@@ -1123,14 +1187,16 @@ class Widget:
             except ValueError:
                 date_text = "--"
             self._text(d, 34, y + 33, date_text, 6.8, DIM, numeric=True)
-            if item.get("cost_known", True):
-                cost_text = "¥" + _money(item.get("cost"), 3)
-                cost_color = CORAL if is_current else TEXT
+            cost = item.get("cost") if item.get("cost_known", True) else None
+            if cost is not None:
+                currency = server.ESTIMATED_COST_CURRENCY
+                cost_text = server.format_money(cost, currency, digits=3)
+                cost_color = _cost_color(cost, currency)
             else:
                 cost_text = "未设价"
                 cost_color = MUTED
             self._text(d, w - 22, y + 5, cost_text, 12, cost_color,
-                       bold=is_current, numeric=item.get("cost_known", True), anchor="rm")
+                       bold=is_current, numeric=cost is not None, anchor="rm")
             self._text(d, w - 22, y + 24, _short_tokens(token_count) + " tok",
                        7.2, MUTED, numeric=True, anchor="rm")
 
@@ -1808,11 +1874,16 @@ class Widget:
             mode, mode_color = "选组", GOLD
         group = pricing.get("profile_name") or ""
         cy = h / 2.0
-        amount = "%s%s" % (bal["symbol"], _money(bal["total"]))
-        amount = self._fit_text(amount, w - 46, 10.5, numeric=True)
-        self._text(d, 8, 9 if group else cy, mode, 8.5, mode_color)
-        self._text(d, w - 8, 9 if group else cy, amount, 10.5,
-                   CORAL if hot else TEXT, numeric=True, anchor="rm")
+        amount, _, currency_label = server.format_money(bal["total"], bal["currency"]).partition(" ")
+        y = 9 if group else cy
+        amount_right = w - 8
+        if currency_label:
+            self._text(d, amount_right, y, currency_label, 8.5, DIM, anchor="rm")
+            amount_right -= _font(8.5 * SCALE).getlength(currency_label) / SCALE + 4
+        amount = self._fit_text(amount, amount_right - 35, 10.5, numeric=bool(currency_label))
+        self._text(d, 8, y, mode, 8.5, mode_color)
+        self._text(d, amount_right, y, amount, 10.5, CORAL if hot else TEXT,
+                   numeric=bool(currency_label), anchor="rm")
         if group:
             ratio = "×%g" % _num(pricing.get("multiplier"), 1)
             ratio = self._fit_text(ratio, w - 50, 9, numeric=True)
@@ -2764,7 +2835,7 @@ class Widget:
             except Exception:  # noqa: BLE001
                 total = None
             if total is not None:
-                message = "账单接口正常：¥%s" % _money(total)
+                message = "账单接口正常：" + server.format_money(total, self._balance(data)["currency"])
                 color = MINT
             elif base:
                 root = base[:-3] if base.endswith("/v1") else base
@@ -2779,7 +2850,7 @@ class Widget:
                 }
                 try:
                     result, _diag = server.probe_relay(probe)
-                    message = "余额接口正常：¥%s" % _money(result.get("remaining"))
+                    message = "余额接口正常：" + server.format_money(result.get("remaining"), result.get("currency"))
                     color = MINT
                 except Exception as exc:  # noqa: BLE001
                     message = "连接失败：%s" % str(exc)[:72]

@@ -894,11 +894,14 @@ def close_widget():
         return False, "悬浮窗本来就没有在运行。"
 
 
-def _fmt_money(amount, currency):
+ESTIMATED_COST_CURRENCY = "CNY"
+
+
+def format_money(amount, currency, *, digits=2):
     if amount is None:
         return "未知"
     symbol = "¥" if currency == "CNY" else "$" if currency == "USD" else ""
-    return "%s%.2f" % (symbol, amount)
+    return f"{symbol}{amount:.{digits}f} {currency or '币种未知'}"
 
 
 def _days_left(text):
@@ -928,9 +931,9 @@ def report_balance():
             relay = deepseek_balance()
             data["relay"] = relay
             lines.append("【DeepSeek 官方】")
-            lines.append("- 剩余额度：%s" % _fmt_money(relay["remaining"], relay["currency"]))
-            lines.append("- 赠送余额：%s" % _fmt_money(relay["gift"], relay["currency"]))
-            lines.append("- 充值余额：%s" % _fmt_money(relay["topped_up"], relay["currency"]))
+            lines.append("- 剩余额度：%s" % format_money(relay["remaining"], relay["currency"]))
+            lines.append("- 赠送余额：%s" % format_money(relay["gift"], relay["currency"]))
+            lines.append("- 充值余额：%s" % format_money(relay["topped_up"], relay["currency"]))
         except BalanceError as exc:
             errors.append("DeepSeek 官方：%s" % exc.message)
     elif detected == "ark":
@@ -942,12 +945,12 @@ def report_balance():
                 relay = volcengine_balance()
                 data["relay"] = relay
                 lines.append("【火山方舟】")
-                lines.append("- 可用余额：%s" % _fmt_money(relay["remaining"], relay["currency"]))
-                lines.append("- 现金余额：%s" % _fmt_money(relay["cash"], relay["currency"]))
+                lines.append("- 可用余额：%s" % format_money(relay["remaining"], relay["currency"]))
+                lines.append("- 现金余额：%s" % format_money(relay["cash"], relay["currency"]))
                 if relay.get("freeze"):
-                    lines.append("- 冻结金额：%s" % _fmt_money(relay["freeze"], relay["currency"]))
+                    lines.append("- 冻结金额：%s" % format_money(relay["freeze"], relay["currency"]))
                 if relay.get("arrears"):
-                    lines.append("- 欠费金额：%s" % _fmt_money(relay["arrears"], relay["currency"]))
+                    lines.append("- 欠费金额：%s" % format_money(relay["arrears"], relay["currency"]))
             except BalanceError as exc:
                 errors.append("火山方舟：%s" % exc.message)
     else:
@@ -958,18 +961,16 @@ def report_balance():
                 relay, _ = probe_relay(cfg)
                 data["relay"] = relay
                 lines.append("【API 中转站】%s" % relay.get("provider"))
-                lines.append("- 剩余额度：%s" % _fmt_money(relay["remaining"], relay["currency"]))
-                if relay.get("cny"):
-                    lines.append("- 折合人民币：¥%.2f" % relay["cny"])
+                lines.append("- 剩余额度：%s" % format_money(relay["remaining"], relay["currency"]))
                 if relay.get("used") is not None:
-                    lines.append("- 已使用：%s" % _fmt_money(relay["used"], relay["currency"]))
+                    lines.append("- 已使用：%s" % format_money(relay["used"], relay["currency"]))
                 elif relay.get("today_cost") is not None:
-                    lines.append("- 今日消耗：%s" % _fmt_money(
+                    lines.append("- 今日消耗：%s" % format_money(
                         relay["today_cost"], relay["currency"]
                     ))
                     lines.append("- 今日请求：%s 次" % (relay.get("today_requests") or 0))
                 if relay.get("granted"):
-                    lines.append("- 总额度：%s" % _fmt_money(relay["granted"], relay["currency"]))
+                    lines.append("- 总额度：%s" % format_money(relay["granted"], relay["currency"]))
             except BalanceError as exc:
                 errors.append("中转站：%s" % exc.message)
                 if exc.detail.get("diagnostics"):
@@ -983,8 +984,8 @@ def report_balance():
                 data["aliyun"] = balance
                 lines.append("")
                 lines.append("【阿里云账户】")
-                lines.append("- 现金余额：%s" % _fmt_money(balance["cash"], balance["currency"]))
-                lines.append("- 可用额度：%s" % _fmt_money(balance["available"], balance["currency"]))
+                lines.append("- 现金余额：%s" % format_money(balance["cash"], balance["currency"]))
+                lines.append("- 可用额度：%s" % format_money(balance["available"], balance["currency"]))
             except BalanceError as exc:
                 errors.append("阿里云余额：%s" % exc.message)
             try:
@@ -993,13 +994,14 @@ def report_balance():
                 if not coupons:
                     data["coupon_probe"] = dict(LAST_COUPON_QUERY)
                 total = sum(coupon["balance"] for coupon in coupons)
-                lines.append("- 代金券余额：¥%.2f（%d 张）" % (total, len(coupons)))
+                lines.append("- 代金券余额：%s（%d 张）" % (format_money(total, "CNY"), len(coupons)))
                 for coupon in coupons:
                     days = _days_left(coupon["expiry"])
                     suffix = "，剩 %d 天" % days if days is not None else ""
                     lines.append(
-                        "  · %s 剩 ¥%.2f / 面额 ¥%.2f，%s 到期%s"
-                        % (coupon["name"] or "代金券", coupon["balance"], coupon["amount"],
+                        "  · %s 剩 %s / 面额 %s，%s 到期%s"
+                        % (coupon["name"] or "代金券", format_money(coupon["balance"], "CNY"),
+                           format_money(coupon["amount"], "CNY"),
                            coupon["expiry"][:10], suffix)
                     )
             except BalanceError as exc:
@@ -1989,11 +1991,11 @@ def run_tool(name, arguments):
             "【当前对话】%s" % (current.get("title") or "未找到"),
             "- 模型：%s" % (current.get("model_name") or "未知"),
             "- Token：%s" % ((current.get("tokens") or {}).get("total_tokens") or 0),
-            "- 费用估算：¥%.4f" % (current.get("cost") or 0),
+            "- 费用估算：%s" % format_money(current.get("cost"), ESTIMATED_COST_CURRENCY, digits=4),
             "",
-            "【今日】Token %s，费用估算 ¥%.4f" % (
+            "【今日】Token %s，费用估算 %s" % (
                 (today.get("tokens") or {}).get("total_tokens") or 0,
-                today.get("cost") or 0,
+                format_money(today.get("cost"), ESTIMATED_COST_CURRENCY, digits=4),
             ),
             "",
             "```json",

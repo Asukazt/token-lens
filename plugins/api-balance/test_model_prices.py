@@ -335,7 +335,7 @@ class CompactLegibilityTests(unittest.TestCase):
         app = widget.Widget.__new__(widget.Widget)
         app.compact, app._hits = True, []
         app.theme, app._hover_hit = "dark", ""
-        app._balance = lambda: {"symbol": "$", "total": 5.48}
+        app._balance = lambda: {"currency": "USD", "total": 5.48}
         app.snapshot = {"usage": {"pricing": {
             "profile_name": group, "multiplier": multiplier, "current_source": "configured",
         }}}
