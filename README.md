@@ -46,11 +46,11 @@ Windows 上运行的 Codex 插件（`api-balance@local`）：余额悬浮窗、�
   </tr>
   <tr>
     <td align="center"><img src="screenshots/03-usage.png" width="250" alt="用量"><br><sub><b>用量</b> · 每日消耗、模型分布</sub></td>
-    <td align="center"><img src="screenshots/04-settings.jpg" width="250" alt="设置"><br><sub><b>设置</b> · 计费倍率、闲时计价、刷新频率</sub></td>
+    <td align="center"><img src="screenshots/04-settings.png" width="250" alt="设置"><br><sub><b>设置</b> · 计费倍率、闲时计价、刷新频率</sub></td>
   </tr>
 </table>
 
-以上为仓库已有的界面预览（v2.0.1 时期），新分组和模型价格功能以当前源码为准。
+以上为 v2.2.0 浅色主题界面（点击标题栏月亮图标或右键菜单可切回夜间主题）。截图使用演示数据，不含真实账号、密钥或站点地址。
 
 ## 下载
 
