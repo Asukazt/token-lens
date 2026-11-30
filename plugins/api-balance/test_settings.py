@@ -9,6 +9,25 @@ import widget_v2 as widget
 
 
 class SettingsTests(unittest.TestCase):
+    def test_api_key_actions_use_live_value_without_saving(self):
+        app = widget.Widget.__new__(widget.Widget)
+        entry = Mock()
+        entry.cget.side_effect = [widget.SECRET_MASK, ""]
+        entry.get.return_value = "unsaved-test-key"
+        app._entries = {"relay_key": entry}
+        app.root = Mock()
+        app._render = Mock()
+
+        with patch.object(widget, "write_config") as save:
+            app._invoke("key_visibility")
+            entry.configure.assert_called_with(show="")
+            app._invoke("key_visibility")
+            entry.configure.assert_called_with(show=widget.SECRET_MASK)
+            app._invoke("key_copy")
+            save.assert_not_called()
+        app.root.clipboard_clear.assert_called_once()
+        app.root.clipboard_append.assert_called_once_with("unsaved-test-key")
+
     def test_theme_toggle_saves_preference_without_replacing_unsaved_entries(self):
         app = widget.Widget.__new__(widget.Widget)
         app.theme = "dark"

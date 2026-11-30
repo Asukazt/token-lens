@@ -26,10 +26,10 @@ class ConversationCostTests(unittest.TestCase):
             if call.args[4] == 12
         ]
         self.assertEqual(amounts, [
-            ("¥0.184 CNY", widget.TEXT),
-            ("¥15.477 CNY", widget.BAD),
-            ("¥10.000 CNY", widget.TEXT),
-            ("¥10.000 CNY", widget.BAD),
+            ("¥0.18 CNY", widget.TEXT),
+            ("¥15.48 CNY", widget.BAD),
+            ("¥10.00 CNY", widget.TEXT),
+            ("¥10.00 CNY", widget.BAD),
             ("未设价", widget.MUTED),
         ])
 

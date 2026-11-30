@@ -897,11 +897,11 @@ def close_widget():
 ESTIMATED_COST_CURRENCY = "CNY"
 
 
-def format_money(amount, currency, *, digits=2):
+def format_money(amount, currency):
     if amount is None:
         return "未知"
     symbol = "¥" if currency == "CNY" else "$" if currency == "USD" else ""
-    return f"{symbol}{amount:.{digits}f} {currency or '币种未知'}"
+    return f"{symbol}{amount:.2f} {currency or '币种未知'}"
 
 
 def _days_left(text):
@@ -1991,11 +1991,11 @@ def run_tool(name, arguments):
             "【当前对话】%s" % (current.get("title") or "未找到"),
             "- 模型：%s" % (current.get("model_name") or "未知"),
             "- Token：%s" % ((current.get("tokens") or {}).get("total_tokens") or 0),
-            "- 费用估算：%s" % format_money(current.get("cost"), ESTIMATED_COST_CURRENCY, digits=4),
+            "- 费用估算：%s" % format_money(current.get("cost"), ESTIMATED_COST_CURRENCY),
             "",
             "【今日】Token %s，费用估算 %s" % (
                 (today.get("tokens") or {}).get("total_tokens") or 0,
-                format_money(today.get("cost"), ESTIMATED_COST_CURRENCY, digits=4),
+                format_money(today.get("cost"), ESTIMATED_COST_CURRENCY),
             ),
             "",
             "```json",

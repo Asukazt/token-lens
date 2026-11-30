@@ -64,6 +64,9 @@ class UsageChartTests(unittest.TestCase):
         self.assertEqual(short_bar.args[4] - short_bar.args[2], 2)
         today = next(call for call in app._text.call_args_list if call.args[3] == "今")
         self.assertEqual(today.args[5], widget.DIM)
+        zero_day = next(call for call in app._text.call_args_list if call.args[3] == "0"
+                        and call.kwargs.get("anchor") == "mm")
+        self.assertEqual(zero_day.args[5], widget.MUTED)
         self.assertTrue(any(
             0 < today.args[1] - call.args[1][0][0] < 15
             and call.args[1][0][0] == call.args[1][1][0]

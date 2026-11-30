@@ -278,6 +278,7 @@ class ModelPriceTests(unittest.TestCase):
         app._idle_enabled_loaded_for = None
         app.follow, app.texture, app.view = False, False, "settings"
         app.idle_editor_open = False
+        app._hover_hit = ""
         app._entry, app._draw_mini_switch, app._draw_switch_row = Mock(), Mock(), Mock()
         app.snapshot = {"usage": {"current": {"model": MODEL}}}
         for model in (MODEL, "switched-model"):
