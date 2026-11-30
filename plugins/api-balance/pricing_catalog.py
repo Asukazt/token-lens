@@ -15,7 +15,8 @@ import urllib.request
 from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CACHE = os.path.join(HERE, "pricing_cache.json")
+DATA_DIR = os.environ.get("API_BALANCE_DATA_DIR") or HERE
+CACHE = os.path.join(DATA_DIR, "pricing_cache.json")
 TTL = 12 * 3600
 
 PROVIDERS = {

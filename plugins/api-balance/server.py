@@ -48,15 +48,17 @@ VOLC_SERVICE = "billing"
 VOLC_VERSION = "2022-01-01"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CACHE_PATH = os.path.join(HERE, ".relay_cache.json")
-USAGE_CACHE_PATH = os.path.join(HERE, ".usage_cache.json")
-BALANCE_HISTORY_PATH = os.path.join(HERE, ".balance_history.jsonl")
+DATA_DIR = pricing_catalog.DATA_DIR
+CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
+CACHE_PATH = os.path.join(DATA_DIR, ".relay_cache.json")
+USAGE_CACHE_PATH = os.path.join(DATA_DIR, ".usage_cache.json")
+BALANCE_HISTORY_PATH = os.path.join(DATA_DIR, ".balance_history.jsonl")
 CODEX_CONFIG = os.path.join(os.path.expanduser("~"), ".codex", "config.toml")
 SESSION_ROOT = os.path.join(os.path.expanduser("~"), ".codex", "sessions")
 SESSION_INDEX = os.path.join(os.path.expanduser("~"), ".codex", "session_index.jsonl")
 WIDGET_PORT = 49983
 WIDGET_SCRIPT = os.path.join(HERE, "widget_v2.py")
-WIDGET_STATE = os.path.join(HERE, ".widget_state.json")
+WIDGET_STATE = os.path.join(DATA_DIR, ".widget_state.json")
 
 # New-API / one-api quote 500000 quota units per unit of currency by default.
 DEFAULT_QUOTA_PER_UNIT = 500000.0
@@ -134,7 +136,7 @@ def _read_json(path):
 
 
 def _save_config(config):
-    path = os.path.join(HERE, "config.json")
+    path = CONFIG_PATH
     temp = path + ".tmp"
     with open(temp, "w", encoding="utf-8") as handle:
         json.dump(config, handle, ensure_ascii=False, indent=2)
@@ -164,7 +166,7 @@ def _codex_provider():
 
 
 def relay_config():
-    config = _read_json(os.path.join(HERE, "config.json"))
+    config = _read_json(CONFIG_PATH)
     relay = dict(config.get("relay") or {})
 
     base = os.environ.get("RELAY_BASE_URL") or relay.get("base_url")
@@ -214,7 +216,7 @@ def aliyun_config():
         "ALIBABA_CLOUD_ACCESS_KEY_SECRET"
     )
     if not (access_key_id and access_key_secret):
-        stored = _read_json(os.path.join(HERE, "config.json")).get("aliyun") or {}
+        stored = _read_json(CONFIG_PATH).get("aliyun") or {}
         access_key_id = access_key_id or stored.get("access_key_id")
         access_key_secret = access_key_secret or stored.get("access_key_secret")
     if not (access_key_id and access_key_secret):
@@ -228,7 +230,7 @@ def volcengine_config():
         "VOLCENGINE_ACCESS_KEY_SECRET"
     )
     if not (access_key_id and access_key_secret):
-        stored = _read_json(os.path.join(HERE, "config.json")).get("volcengine") or {}
+        stored = _read_json(CONFIG_PATH).get("volcengine") or {}
         access_key_id = access_key_id or stored.get("access_key_id")
         access_key_secret = access_key_secret or stored.get("access_key_secret")
     if not (access_key_id and access_key_secret):
@@ -921,7 +923,7 @@ def report_balance():
     lines, data, errors = [], {}, []
     configured = False
 
-    config = _read_json(os.path.join(HERE, "config.json"))
+    config = _read_json(CONFIG_PATH)
     detected = pricing_catalog.detect(_active_base_url(config))
     _price_config(config)
 
@@ -1134,7 +1136,7 @@ def _bind_pricing_profile(pricing, profile_key, base_url, api_key):
 
 def _price_config(config=None):
     from_disk = not isinstance(config, dict)
-    config = config if not from_disk else _read_json(os.path.join(HERE, "config.json"))
+    config = config if not from_disk else _read_json(CONFIG_PATH)
     pricing = dict(config.get("pricing") or {})
     active_base = _active_base_url(config)
     candidates = _pricing_profiles(pricing, active_base)
@@ -2540,7 +2542,7 @@ def main(argv=None):
                 print("  cached    :", _read_cache().get("endpoint") or "-")
             print("aliyun      :", "configured" if aliyun else "not configured (optional)")
             print("widget      :", "running" if widget_running() else "stopped")
-            print("config file :", os.path.join(HERE, "config.json"))
+            print("config file :", CONFIG_PATH)
         elif args.cmd == "widget-open":
             print(open_widget()[1])
         elif args.cmd == "widget-close":

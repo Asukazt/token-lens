@@ -39,7 +39,7 @@ class ConversationCostTests(unittest.TestCase):
                 self.assertEqual(widget._cost_color(limit, currency), widget.TEXT)
                 self.assertEqual(widget._cost_color(limit + 0.0001, currency), widget.BAD)
 
-    def test_overview_keeps_foreign_balance_and_suppresses_mixed_estimates(self):
+    def test_overview_keeps_foreign_balance_and_shows_yuan_estimates(self):
         app = widget.Widget.__new__(widget.Widget)
         app.compact = app.fetching = False
         app.last_error = app._hover_hit = ""
@@ -53,7 +53,7 @@ class ConversationCostTests(unittest.TestCase):
         labels = [call.args[3] for call in app._text.call_args_list]
         self.assertIn("$7.50", labels)
         self.assertIn("USD", labels)
-        self.assertIn("币种不同", labels)
-        self.assertFalse(any("¥" in label for label in labels))
-        self.assertNotIn("¥", app._draw_chart.call_args.args[-1])
+        self.assertNotIn("币种不同", labels)
+        self.assertEqual(labels.count("¥5.00 CNY"), 3)
+        self.assertIn("¥5.00 CNY", app._draw_chart.call_args.args[-1])
         self.assertEqual(widget.server.format_money(7.5, "EUR"), "7.50 EUR")

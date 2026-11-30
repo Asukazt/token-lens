@@ -32,9 +32,9 @@ from widget_theme import (  # noqa: E402
     MUTED, ON_ACCENT, PALETTES, PANEL, PANEL_2, SWITCH_KNOB, TEXT, TEXTURE, TRANSPARENT,
 )
 
-CONFIG_PATH = os.path.join(HERE, "config.json")
-LOG_PATH = os.path.join(HERE, "widget.log")
-STATE_PATH = os.path.join(HERE, ".widget_state.json")
+CONFIG_PATH = server.CONFIG_PATH
+LOG_PATH = os.path.join(server.DATA_DIR, "widget.log")
+STATE_PATH = server.WIDGET_STATE
 CONTROL_PORT = int(os.environ.get("API_BALANCE_WIDGET_PORT") or 49983)
 PLUGIN_ID = "api-balance@local"
 
@@ -550,7 +550,8 @@ class Widget:
             [0, 0, width - 1, height - 1], radius=radius, fill=255
         )
         image = Image.new("RGB", (width, height), TRANSPARENT)
-        image.paste(content.resize((width, height), Image.Resampling.LANCZOS), mask=mask)
+        # Average the 2x pixels without bright or dark halos around high-contrast text.
+        image.paste(content.resize((width, height), Image.Resampling.BOX), mask=mask)
         self.photo = ImageTk.PhotoImage(image)
         self.canvas.itemconfigure(self._image_item, image=self.photo)
 
@@ -810,7 +811,6 @@ class Widget:
     def _draw_overview(self, d, w, h):
         bal = self._balance()
         currency = server.ESTIMATED_COST_CURRENCY
-        show_cost = bal["total"] is None or bal["currency"] == currency
         current, today, week, model, multiplier = self._usage_parts()
         current_tokens = (current.get("tokens") or {})
         today_tokens = (today.get("tokens") or {})
@@ -871,17 +871,17 @@ class Widget:
             self._hit(left, 193, edge, 260, hit)
         left_x, right_x = 27, middle + 17
         self._text(d, left_x, 207, "本对话 · 估", 8, MUTED)
-        current_known = show_cost and current.get("cost") is not None and current.get("cost_known", False)
+        current_known = current.get("cost") is not None and current.get("cost_known", False)
         current_cost = server.format_money(current["cost"], currency) if current_known else "未设价"
-        self._text(d, left_x, 228, current_cost if show_cost else "币种不同", 17 if current_known else 14,
+        self._text(d, left_x, 228, current_cost, 17 if current_known else 14,
                    TEXT, bold=True, numeric=current_known)
         self._text(d, left_x, 247, "%s tokens · %s 轮" % (
             _short_tokens(current_tokens.get("total_tokens")), current.get("turns") or 0
         ), 7.5, DIM)
         self._text(d, right_x, 207, "今日 · 估" if today.get("cost_known", True) else "今日估算下限", 8, MUTED)
         today_cost = server.format_money(today.get("cost"), currency)
-        today_known = show_cost and today.get("cost") is not None
-        self._text(d, right_x, 228, today_cost if show_cost else "币种不同",
+        today_known = today.get("cost") is not None
+        self._text(d, right_x, 228, today_cost,
                    19 if today_known else 14, TEXT, bold=True, numeric=today_known)
         self._text(d, right_x, 247, "%s tokens · %s 轮" % (
             _short_tokens(today_tokens.get("total_tokens")), today.get("turns") or 0
@@ -889,7 +889,7 @@ class Widget:
 
         week_prefix = "" if week.get("cost_known", True) else "估算下限 "
         summary = _short_tokens((week.get("tokens") or {}).get("total_tokens")) + " tokens"
-        if show_cost and week.get("cost") is not None:
+        if week.get("cost") is not None:
             summary += "  ·  " + week_prefix + server.format_money(week["cost"], currency)
         series = ((self.snapshot or {}).get("usage") or {}).get("series") or []
         self._draw_chart(d, 18, 296, w - 36, 94, series, "近 7 天", summary)
@@ -945,7 +945,7 @@ class Widget:
 
         self._line(d, [(18, 489), (w - 18, 489)], BORDER, 0.7)
         self._text(d, 18, 505, "最近轮次", 9, TEXT, bold=True)
-        self._text(d, w - 18, 505, "费用均为估算" if show_cost else "估费见用量页", 7, DIM, anchor="rm")
+        self._text(d, w - 18, 505, "费用均为估算", 7, DIM, anchor="rm")
         rows = ((self.snapshot or {}).get("usage") or {}).get("recent_turns") or []
         for idx, item in enumerate(rows[:2]):
             y = 528 + idx * 28
@@ -962,11 +962,10 @@ class Widget:
             usage = item.get("usage") or {}
             self._text(d, 250, y, _short_tokens(usage.get("total_tokens")) + " tok",
                        7.5, DIM, anchor="rm")
-            if show_cost:
-                cost = item.get("cost")
-                cost_text = server.format_money(cost, currency) if cost is not None else "未设价"
-                self._text(d, w - 18, y, cost_text, 8.5, CORAL if idx == 0 else MUTED,
-                           numeric=cost is not None, anchor="rm")
+            cost = item.get("cost")
+            cost_text = server.format_money(cost, currency) if cost is not None else "未设价"
+            self._text(d, w - 18, y, cost_text, 8.5, CORAL if idx == 0 else MUTED,
+                       numeric=cost is not None, anchor="rm")
 
     def _draw_chart(self, d, x, y, width, height, series, title, summary=""):
         days = series[-7:]
