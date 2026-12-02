@@ -6,6 +6,10 @@
     "endpoint": "",
     "inherit": true
   },
+  "sub2api": {
+    "billing_path": "/v1/sub2api/billing",
+    "usage_path": "/v1/usage"
+  },
   "aliyun": {
     "access_key_id": "",
     "access_key_secret": ""

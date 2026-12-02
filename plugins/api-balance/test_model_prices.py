@@ -1,7 +1,9 @@
 import copy
+import json
 import os
 import tempfile
 import unittest
+import tkinter as tk
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -85,6 +87,78 @@ class ModelPriceTests(unittest.TestCase):
         )
         self.assertEqual(saved, expected)
         self.assertEqual(self.app._model_prices["model"], "")
+
+    def test_online_lookup_only_fills_unedited_fields_until_save(self):
+        cfg = widget.read_config()
+        cfg["pricing"]["profiles"]["standard"]["quote_usd_to_cny"] = 2
+        widget.write_config(cfg)
+        self.edit()
+        self.app.view = "settings"
+        variables = {key: tk.StringVar(tk.Tcl(), value=value) for key, value in (
+            ("model_input", "4"), ("model_cached", "0.4"), ("model_output", "16"),
+        )}
+        def replace(variable, _index, text):
+            variable.set(text)
+        self.app._entries = {
+            key: SimpleNamespace(get=variable.get, delete=lambda *_: None,
+                                 insert=lambda index, text, v=variable: replace(v, index, text))
+            for key, variable in variables.items()
+        }
+        original = widget.read_config()
+        worker = Mock()
+        with patch.object(widget.threading, "Thread", worker), patch.object(
+            server.pricing_catalog, "_fetch", return_value=json.dumps({"data": [{
+                "id": "vendor/" + MODEL, "pricing": {"prompt": "0.0000035", "completion": "0.000009"},
+            }]})
+        ):
+            self.app._invoke("model_price_lookup")
+            variables["model_output"].set("12")
+            worker.call_args.kwargs["target"]()
+            _, callback, *args = self.app.root.after.call_args.args
+            callback(*args)
+        self.assertEqual(widget.read_config(), original)
+        self.assertEqual({key: v.get() for key, v in variables.items()},
+                         {"model_input": "7.0", "model_cached": "0.4", "model_output": "12"})
+        self.app._invoke("model_price_save")
+        saved = widget.read_config()["pricing"]["profiles"]["standard"]["models"][MODEL]
+        self.assertEqual(saved, {"input": 7, "cached": 0.4, "output": 12})
+
+    def test_online_lookup_without_group_rule_only_displays_usd(self):
+        self.edit()
+        worker = Mock()
+        with patch.object(widget.threading, "Thread", worker), patch.object(
+            server.pricing_catalog, "_fetch", return_value=json.dumps({"data": [{
+                "id": "vendor/" + MODEL, "pricing": {"prompt": "0.000001", "completion": "0.000004"},
+            }]})
+        ):
+            self.app._invoke("model_price_lookup")
+            worker.call_args.kwargs["target"]()
+            _, callback, *args = self.app.root.after.call_args.args
+            callback(*args)
+        self.assertEqual(self.app._entries["model_input"].get(), "4")
+        self.assertIn("$1", self.app._settings_status)
+        self.assertIn("$4", self.app._settings_status)
+
+    def test_online_candidates_leave_editor_and_saved_prices_unchanged(self):
+        self.edit()
+        cfg = widget.read_config()
+        cfg["pricing"]["profiles"]["standard"]["quote_usd_to_cny"] = 1
+        widget.write_config(cfg)
+        original = widget.read_config()
+        worker = Mock()
+        with patch.object(widget.threading, "Thread", worker), patch.object(
+            server.pricing_catalog, "_fetch", return_value=json.dumps({"data": [{
+                "id": "anthropic/claude-haiku-5.5",
+                "pricing": {"prompt": "0.0000001", "completion": "0.0000005"},
+            }]})
+        ), patch.object(widget.messagebox, "showinfo") as notice:
+            self.app._lookup_model_price("Claude Haiku", "model_")
+            worker.call_args.kwargs["target"]()
+            _, callback, *args = self.app.root.after.call_args.args
+            callback(*args)
+        self.assertIn("anthropic/claude-haiku-5.5", notice.call_args.args[1])
+        self.assertEqual([entry.get() for entry in self.app._entries.values()], ["4", "0.4", "16"])
+        self.assertEqual(widget.read_config(), original)
 
     def test_background_group_switch_does_not_redirect_edit(self):
         self.edit()

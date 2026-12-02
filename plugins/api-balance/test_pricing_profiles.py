@@ -219,6 +219,48 @@ class ProfileSettingsTests(unittest.TestCase):
         self.assertEqual(discount["models"][MODEL], {"input": 4, "cached": 0.4, "output": 16})
         self.assertEqual(saved["aliyun"], original["aliyun"])
 
+    def test_quote_ratio_is_optional_and_scoped_to_the_saved_group(self):
+        original = widget.read_config()
+        self.settings_inputs(quote_usd_to_cny="1")
+        self.app.save_settings()
+        profiles = widget.read_config()["pricing"]["profiles"]
+        self.assertEqual(profiles["discount"]["quote_usd_to_cny"], 1)
+        self.assertEqual(profiles["standard"], original["pricing"]["profiles"]["standard"])
+        saved = widget.read_config()
+        self.settings_inputs(quote_usd_to_cny="0")
+        self.app.save_settings()
+        self.assertEqual(widget.read_config(), saved)
+        self.settings_inputs(quote_usd_to_cny="")
+        self.app.save_settings()
+        self.assertNotIn("quote_usd_to_cny", widget.read_config()["pricing"]["profiles"]["discount"])
+
+    def test_aggregate_saves_key_to_the_selected_group_without_changing_direct_config(self):
+        original = widget.read_config()
+        self.settings_inputs(relay_key="discount-billing-key")
+        gateway = {"base_url": "http://localhost:57321/gw/codex/v1", "api_key": "gateway-token"}
+        with patch.object(server, "_codex_provider", return_value=gateway):
+            self.app.save_settings()
+            saved = widget.read_config()
+            pricing = saved["pricing"]
+            self.assertEqual(pricing["sub2api_profile"], "discount")
+            self.assertEqual(pricing["profile"], "standard")
+            self.assertEqual(pricing["profiles"]["discount"]["sub2api_key"], "discount-billing-key")
+            self.assertEqual(pricing["profiles"]["standard"], original["pricing"]["profiles"]["standard"])
+            self.assertEqual(saved["relay"], original["relay"])
+            self.assertNotIn("gateway-token", json.dumps(saved))
+
+    def test_aggregate_switch_hides_previous_group_balance_and_drops_late_refresh(self):
+        self.app.snapshot = {"relay": {"remaining": 5}, "text": "old balance", "sub2api": True}
+        self.app.busy = True
+        gateway = {"base_url": "http://localhost:57321/gw/codex/v1"}
+        with patch.object(server, "_codex_provider", return_value=gateway):
+            self.app._invoke("provider_pick:custom:discount")
+            self.assertNotIn("relay", self.app.snapshot)
+            self.app._apply({"relay": {"remaining": 5}, "sub2api": True}, "")
+            self.assertNotIn("relay", self.app.snapshot)
+            self.assertEqual(widget.read_config()["pricing"]["sub2api_profile"], "discount")
+            self.app.refresh.assert_called_once()
+
     def test_idle_settings_are_independent_for_each_group(self):
         original = widget.read_config()
         self.settings_inputs(idle_input="1", idle_cached="0.1", idle_output="3")

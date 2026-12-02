@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import os
 import re
 import threading
@@ -599,6 +600,123 @@ def models_for(catalog, provider):
         if target in models and alias not in models:
             models[alias] = models[target]
     return models
+
+
+def _public_price_number(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def _openai_model_id(query):
+    # Keep the full version and variant; never match a substring of a model name.
+    short = query.rsplit("/", 1)[-1]
+    match = re.fullmatch(
+        r"(?:(?:chat)?gpt[-_ ]*)?(\d+\.\d+)[-_ ]*(sol|astra)(?:[-_ ]*(pro))?",
+        short,
+    )
+    if match:
+        version, family, pro = match.groups()
+        return "gpt-%s-%s%s" % (version, family, "-pro" if pro else "")
+    return ""
+
+
+def _openai_model_price(model):
+    page = _fetch("https://developers.openai.com/api/docs/models/" + model + ".md", timeout=8)
+    if not re.search(r"(?m)^Model ID: `" + re.escape(model) + r"`\s*$", page):
+        return None
+    pricing = re.search(r"(?ms)^### Text tokens[ \t]*\r?\n(.*?)(?=^#{1,3} |\Z)", page)
+    if not pricing:
+        return None
+    labels = {"input": "input", "cached input": "cached", "output": "output"}
+    prices = {labels[label.casefold()]: price for label, value in re.findall(
+        r"(?im)^\|\s*(Input|Cached input|Output)\s*\|\s*\$([\d.]+)\s*\|\s*1M tokens\s*\|",
+        pricing.group(1),
+    ) if (price := _public_price_number(value)) is not None}
+    return prices if "input" in prices and "output" in prices else None
+
+
+def _model_name_parts(name):
+    return tuple(part for part in re.split(r"[-._\s]+", name.strip().casefold()) if part)
+
+
+def _price_suggestions(query, rows):
+    from difflib import SequenceMatcher
+
+    text = "-".join(query)
+    scores = {}
+    for row, parts in rows:
+        if parts[:len(query)] == query:
+            score = 2 + len(query) / len(parts)
+        elif len(query) > 1 and parts[:1] == query[:1]:
+            score = SequenceMatcher(None, text, "-".join(parts)).ratio()
+        else:
+            continue
+        if score >= 0.8:
+            scores[row["id"]] = score
+    return sorted(scores, key=lambda model: (-scores[model], model))[:5]
+
+
+def lookup_model_price(model, *, with_candidates=False):
+    """Return a USD quote per million tokens, optionally with unconfirmed model IDs."""
+    def result(prices=None, candidates=None):
+        return (prices, candidates or []) if with_candidates else prices
+
+    query = model.strip().casefold()
+    if not query:
+        return result()
+    namespace, separator, short = re.sub(r":\s+", "/", query, count=1).rpartition("/")
+    openai = _openai_model_id(query) if namespace in ("", "openai", "relay") else ""
+    try:
+        catalog = json.loads(_fetch("https://openrouter.ai/api/v1/models", timeout=8))
+    except (OSError, ValueError):
+        if not openai:
+            raise
+        return result(_openai_model_price(openai))
+    rows = catalog.get("data") if isinstance(catalog, dict) else None
+    if not isinstance(rows, list):
+        if openai:
+            return result(_openai_model_price(openai))
+        raise ValueError("Invalid model catalog")
+    rows = [row for row in rows if isinstance(row, dict) and row.get("id")
+            and isinstance(row["id"], str)]
+    matches = [row for row in rows if row["id"].casefold() == query]
+    if not matches:
+        matches = [row for row in rows if openai and row["id"].casefold() == "openai/" + openai]
+    if not matches and openai:
+        return result(_openai_model_price(openai))
+    if not matches:
+        # Preserve version components and suffixes; never remove a pricing variant.
+        parts = _model_name_parts(short)
+        pool = []
+        for row in rows:
+            provider, _, leaf = row["id"].casefold().rpartition("/")
+            if ":" not in leaf and (not separator or namespace.strip() == provider):
+                pool.append((row, _model_name_parts(leaf)))
+        matches = [row for row, name in pool if parts and name == parts]
+        if not matches:
+            matches = [row for row, _ in pool if
+                       str(row.get("canonical_slug") or "").casefold() == query
+                       or str(row.get("name") or "").casefold() == query]
+        if not matches:
+            return result(candidates=_price_suggestions(parts, pool) if with_candidates and parts else [])
+    if len(matches) != 1:
+        return result(candidates=sorted({row["id"] for row in matches})[:5])
+    price = matches[0].get("pricing")
+    if not isinstance(price, dict):
+        return result()
+    prices = {name: _public_price_number(price.get(field)) for name, field in (
+        ("input", "prompt"), ("cached", "input_cache_read"), ("output", "completion"),
+    )}
+    if prices["input"] is None or prices["output"] is None:
+        return result()
+    prices = {key: round(value * 1_000_000, 10)
+              for key, value in prices.items() if value is not None}
+    return result(prices if all(map(math.isfinite, prices.values())) else None)
 
 
 if __name__ == "__main__":

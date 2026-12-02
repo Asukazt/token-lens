@@ -18,6 +18,7 @@ import tkinter as tk
 from datetime import date, datetime
 from decimal import Decimal
 from functools import lru_cache
+from pathlib import Path
 from tkinter import messagebox, simpledialog
 
 from PIL import Image, ImageDraw, ImageFont, ImageTk
@@ -327,7 +328,8 @@ class Widget:
                 cached = json.load(handle).get("data")
         except (OSError, ValueError):
             cached = None
-        if isinstance(cached, dict) and cached.get("text") and cached.get("usage"):
+        if (not server._is_codex_gateway() and isinstance(cached, dict)
+                and cached.get("text") and cached.get("usage")):
             self.snapshot = cached
         self.last_error = ""
         self.busy = False
@@ -499,7 +501,7 @@ class Widget:
             "front": _process_name(_foreground_pid()),
             "tick_hz": round(self._tick_hz, 1),
             "last_error": self.last_error,
-            "data": self.last_data,
+            "data": {} if self.last_data.get("sub2api") else self.last_data,
         }
 
     def _reload(self):
@@ -1299,6 +1301,7 @@ class Widget:
     def _settings_values(self):
         cfg = read_config()
         relay = dict(cfg.get("relay") or {})
+        gateway = server._is_codex_gateway()
         aliyun = dict(cfg.get("aliyun") or {})
         volcengine = dict(cfg.get("volcengine") or {})
         pricing = server._price_config(cfg)
@@ -1322,7 +1325,14 @@ class Widget:
             self._load_idle_editor(idle)
             self._idle_enabled_loaded_for = idle_key
         reference = server.REFERENCE_PRICES.get(model) or {}
-        effective = server.relay_config()
+        if gateway:
+            _, selected = server._selected_sub2api_profile(cfg.get("pricing") or {})
+            effective = {
+                "base_url": selected.get("base_url") or relay.get("base_url"),
+                "api_key": selected.get("sub2api_key"),
+            }
+        else:
+            effective = server.relay_config()
         base = effective.get("base_url") or ""
         key = effective.get("api_key") or ""
         values = {
@@ -1331,7 +1341,10 @@ class Widget:
             "access_id": credentials.get("access_key_id") or "",
             "access_secret": credentials.get("access_key_secret") or "",
             "credential_provider": provider_key if credentials or provider_key in ("dashscope", "ark") else "",
-            "multiplier": pricing.get("multiplier", 1.0),
+            "multiplier": pricing.get("manual_multiplier", 1.0),
+            "auto_multiplier": pricing.get("auto_multiplier"),
+            "quote_usd_to_cny": profile.get("quote_usd_to_cny", ""),
+            "gateway": gateway,
             "price_input": entry.get("input", reference.get("input", "")),
             "price_cached": entry.get("cached", reference.get("cached", "")),
             "price_output": entry.get("output", reference.get("output", "")),
@@ -1348,7 +1361,7 @@ class Widget:
                 "请选择分组" if pricing.get("profile_ambiguous") else server._url_host(base)
             ) or "未命名 API",
             "refresh_sec": int(self.refresh_sec),
-            "balance_refresh_sec": int(self.balance_refresh_sec),
+            "balance_refresh_sec": server.SUB2API_TTL if gateway else int(self.balance_refresh_sec),
         }
         return values, model
 
@@ -1360,6 +1373,7 @@ class Widget:
         fields = {}
         if custom:
             fields["profile_name"] = (145, 64, width - 251)
+            fields["quote_usd_to_cny"] = (width - 80, 191, 62)
         fields["relay_base"] = (18, 111, width - 36)
         fields["relay_key"] = (18, 161, width - 96)
         if credentials:
@@ -1389,7 +1403,9 @@ class Widget:
         self._entries_key = key
         _, fields = self._settings_layout(values, WIDTH)
         for name, bounds in fields.items():
-            self._entry(name, *bounds, values.get(name, ""), secret=name in ("relay_key", "access_secret"))
+            entry = self._entry(name, *bounds, values.get(name, ""), secret=name in ("relay_key", "access_secret"))
+            if name == "balance_refresh_sec" and values.get("gateway"):
+                entry.configure(state="readonly", readonlybackground=self._colors[PANEL_2])
 
     def _draw_settings(self, d, w, h):
         values, model = self._settings_values()
@@ -1409,7 +1425,7 @@ class Widget:
         self._text(d, w - 53, 78, "+ 新建", 7.5, CORAL, bold=True, anchor="mm")
         self._hit(w - 88, 65, w - 18, 91, "profile_new")
         self._text(d, 18, 102, "数据源", 8, TEXT, bold=True)
-        self._text(d, 62, 103, "API 地址", 7.5, DIM)
+        self._text(d, 62, 103, "供应商 API 地址" if values.get("gateway") else "API 地址", 7.5, DIM)
         self._text(d, 18, 155, "API Key", 7.5, DIM)
         self._draw_key_actions(d, w)
         if show_credentials:
@@ -1418,7 +1434,8 @@ class Widget:
             self._text(d, 204, 205, "%s SK（查余额用）" % label, 7.5, DIM)
         if is_custom:
             self._text(d, 18, 204, self._fit_text("当前模型 · " + (model or "尚未识别"),
-                                               w - 36, 9), 9, TEXT)
+                                               w - 178, 9), 9, TEXT)
+            self._text(d, w - 88, 204, "1 USD = ¥", 8, DIM, anchor="rm")
 
         self._text(d, 18, 248 + dy, "计费", 8, CORAL, bold=True)
         if is_custom and values.get("profile_key"):
@@ -1429,7 +1446,8 @@ class Widget:
             self._hit(w - 208, 240 + dy, w - 120, 258 + dy, "model_prices")
         for x1, x2, label, color, name in (
             (w - 112, w - 62, "切换", MUTED, "price_provider"),
-            (w - 56, w - 8, "同步", CORAL, "price_sync"),
+            (w - 56, w - 8, "查价格" if is_custom or not values.get("provider_key") else "同步",
+             CORAL, "price_sync"),
         ):
             self._rrect(d, x1, 240 + dy, x2, 258 + dy, CONTROL_RADIUS,
                         fill=PANEL_2, outline=BORDER, width=0.6)
@@ -1441,6 +1459,12 @@ class Widget:
                            ("idle_input", "输入"), ("idle_cached", "缓存"), ("idle_output", "输出"),
                            ("refresh_sec", "用量刷新 (秒)"), ("balance_refresh_sec", "余额刷新 (秒)")):
             x, y, _ = fields[key]
+            if key == "multiplier" and values.get("gateway"):
+                rate = values.get("auto_multiplier")
+                label = "手填倍率（备用）" if rate is None else "自动 ×%g · 手填备用" % rate
+                label = self._fit_text(label, fields[key][2], 7)
+            elif key == "balance_refresh_sec" and values.get("gateway"):
+                label = "余额缓存 (秒)"
             self._text(d, x, y - 7, label, 7, DIM)
         for key, bounds in fields.items():
             self._draw_field(d, key, *bounds)
@@ -1611,16 +1635,16 @@ class Widget:
         self._hit(224, 404, w - 38, 438, "tp_ok")
 
     def _draw_provider_menu(self, d, w, h):
+        gateway = server._is_codex_gateway()
         self._hit(0, 56, w, h, "provider_close")
         self._rrect(d, 22, 88, w - 22, 480, PANEL_RADIUS, fill=PANEL, outline=BORDER)
-        self._text(d, 38, 112, "计价平台", 10, TEXT, bold=True)
-        self._text(d, 38, 132, "自动识别，或手动使用自定义价", 7, DIM)
+        self._text(d, 38, 112, "聚合模式 · 供应商分组" if gateway else "计价平台", 10, TEXT, bold=True)
+        self._text(d, 38, 132, "请选择 Codex++ 正在使用的分组" if gateway else
+                   "自动识别，或手动使用自定义价", 7, DIM)
         cfg = read_config()
         pricing = cfg.get("pricing") or {}
-        current = str(pricing.get("provider") or "")
-        current_profile = str(pricing.get("profile") or "")
         profiles = pricing.get("profiles") or {}
-        options = [
+        options = [] if gateway else [
             ("", "自动识别"),
             ("dashscope", "阿里云百炼"),
             ("deepseek", "DeepSeek"),
@@ -1654,10 +1678,14 @@ class Widget:
             if custom_profile:
                 profile_key = key.split(":", 1)[1]
                 profile = profiles[profile_key]
-                detail = "%s · ×%g" % (
+                rate = effective.get("auto_multiplier") if gateway and active else None
+                rate_label = "自动 " if rate is not None else "手填 " if gateway else ""
+                detail = "%s · %s×%g" % (
                     server._url_host(profile.get("base_url") or profile_key),
-                    _num(profile.get("multiplier"), 1),
+                    rate_label, _num(profile.get("multiplier"), 1) if rate is None else rate,
                 )
+                if gateway and not profile.get("sub2api_key"):
+                    detail += " · 未填 Key"
                 if active:
                     detail = "使用中 · " + detail
                 self._text(d, 48, y + 27, self._fit_text(detail, 220, 6.5),
@@ -1740,6 +1768,10 @@ class Widget:
                 self._text(d, 18, 175, self._fit_text(model[len(title) - 1:], w - 36, 9),
                            9, MUTED)
             self._text(d, 18, 196, "标准单价 · ¥ / 百万 token · 倍率前", 8, CORAL)
+            self._rrect(d, w - 81, 186, w - 18, 207, CONTROL_RADIUS,
+                        fill=PANEL_2, outline=BORDER)
+            self._text(d, w - 49, 196, "查价格", 8, CORAL, anchor="mm")
+            self._hit(w - 81, 186, w - 18, 207, "model_price_lookup")
             for x, label in ((18, "输入"), (139, "缓存"), (260, "输出")):
                 self._text(d, x, 220, label, 9, MUTED)
                 self._draw_field(d, "model_price", x, 232, 112)
@@ -2206,6 +2238,8 @@ class Widget:
         self._clear_entries()
         self._settings_status = message
         self._settings_status_color = TEXT
+        if server._is_codex_gateway():
+            self._invalidate_sub2api_balance()
         snapshot = getattr(self, "snapshot", None)
         if snapshot and snapshot.get("usage"):
             pricing = server._price_config(cfg)
@@ -2214,7 +2248,8 @@ class Widget:
                 pricing, model, datetime.now().astimezone()
             )
         self._render()
-        self.refresh()
+        if not getattr(self, "_sub2api_refresh_pending", False):
+            self.refresh()
         return True
 
     def _create_profile(self, source_key=""):
@@ -2230,6 +2265,7 @@ class Widget:
         pricing = dict(cfg.get("pricing") or {})
         profiles = dict(pricing.get("profiles") or {})
         source = profiles.get(source_key) or {}
+        gateway = server._is_codex_gateway()
         if source_key and not source:
             self._settings_status = "该分组已不存在，请重新选择"
             self._settings_status_color = BAD
@@ -2238,22 +2274,26 @@ class Widget:
         base = (source.get("base_url")
                 or self._entry_value("relay_base") or getattr(self, "_pending_base", "")
                 or server._active_base_url(cfg)).rstrip("/")
-        if not server._url_host(base):
+        if not gateway and not server._url_host(base):
             self._settings_status = "请先填写 API 地址"
             self._settings_status_color = BAD
             self._render()
             return
         profile_key = server.uuid.uuid4().hex
         profile = copy.deepcopy(source) if source_key else {"models": {}, "multiplier": 1.0}
+        profile.pop("sub2api_key", None)
         profile.update(name=name.strip(), base_url=base)
         profiles[profile_key] = profile
         pricing["profiles"] = profiles
-        active_base = server._active_base_url(cfg)
-        api_key = self._entry_value("relay_key") or server._active_api_key(cfg)
-        server._bind_pricing_profile(
-            pricing, profile_key, base,
-            api_key if server._url_host(base) == server._url_host(active_base) else "",
-        )
+        if gateway:
+            pricing["sub2api_profile"] = profile_key
+        else:
+            active_base = server._active_base_url(cfg)
+            api_key = self._entry_value("relay_key") or server._active_api_key(cfg)
+            server._bind_pricing_profile(
+                pricing, profile_key, base,
+                api_key if server._url_host(base) == server._url_host(active_base) else "",
+            )
         cfg["pricing"] = pricing
         self._commit_pricing(cfg, "已%s分组：%s" % ("复制" if source_key else "新建", name.strip()))
 
@@ -2326,15 +2366,16 @@ class Widget:
                 self._render()
         elif hit == "model_price_save" and getattr(self, "_model_prices", None):
             self._save_model_prices()
+        elif hit == "model_price_lookup" and getattr(self, "_model_prices", None):
+            self._lookup_model_price(self._model_prices.get("model"), "model_")
         elif hit == "model_price_delete" and getattr(self, "_model_prices", None):
             self._delete_model_price()
         elif hit == "price_sync":
             cfg = read_config()
             pricing = dict(cfg.get("pricing") or {})
-            if pricing.get("provider") == "custom":
-                self._settings_status = "自定义价：修改单价后点「保存设置」"
-                self._settings_status_color = GOLD
-                self._render()
+            values, model = self._settings_values()
+            if values.get("provider_key") in ("custom", "", None):
+                self._lookup_model_price(model, "price_")
                 return
             base = server._active_base_url(cfg)
             exact = server.pricing_catalog.detect(base)
@@ -2386,7 +2427,9 @@ class Widget:
             name = profile.get("name") or profile_key
             if not messagebox.askyesno(
                 "删除计价分组",
-                "确定删除“%s”及其保存的价格吗？\nAPI Key 不会删除。" % name,
+                "确定删除“%s”及其保存的价格%s吗？" % (
+                    name, "、分组查询 Key" if profile.get("sub2api_key") else ""
+                ),
                 icon="warning",
                 parent=self.root,
             ):
@@ -2399,7 +2442,12 @@ class Widget:
                 key: value for key, value in (pricing.get("profile_bindings") or {}).items()
                 if value != profile_key
             }
-            if active == profile_key or pricing.get("profile") == profile_key:
+            if pricing.get("sub2api_profile") == profile_key:
+                pricing.pop("sub2api_profile")
+            if server._is_codex_gateway():
+                if pricing.get("profile") == profile_key:
+                    pricing["profile"] = ""
+            elif active == profile_key or pricing.get("profile") == profile_key:
                 base = server._active_base_url(cfg)
                 replacement = server._pricing_profile_key(pricing, base, server._active_api_key(cfg))
                 pricing["profile"] = replacement
@@ -2431,10 +2479,13 @@ class Widget:
                     self._render()
                     return
                 base = profile.get("base_url") or profile_key
-                api_key = server._active_api_key(cfg) if server._url_host(base) == server._url_host(
-                    server._active_base_url(cfg)
-                ) else ""
-                server._bind_pricing_profile(pricing, profile_key, base, api_key)
+                if server._is_codex_gateway():
+                    pricing["sub2api_profile"] = profile_key
+                else:
+                    api_key = server._active_api_key(cfg) if server._url_host(base) == server._url_host(
+                        server._active_base_url(cfg)
+                    ) else ""
+                    server._bind_pricing_profile(pricing, profile_key, base, api_key)
                 key = "custom"
             elif key:
                 pricing["provider"] = key
@@ -2663,9 +2714,20 @@ class Widget:
         except Exception as exc:  # noqa: BLE001
             self.root.after(0, lambda error=str(exc): self._apply(None, error))
 
+    def _invalidate_sub2api_balance(self):
+        snapshot = getattr(self, "snapshot", None)
+        if snapshot:
+            for key in ("relay", "aliyun", "coupons", "balance_history", "text"):
+                snapshot.pop(key, None)
+        self._sub2api_refresh_pending = bool(getattr(self, "busy", False))
+
     def _apply(self, data, error):
         self.busy = False
         self.fetching = False
+        if getattr(self, "_sub2api_refresh_pending", False):
+            self._sub2api_refresh_pending = False
+            self.refresh(force_balance=True)
+            return
         if data is not None:
             if data.get("usage"):
                 model = (data["usage"].get("current") or {}).get("model") or ""
@@ -2714,22 +2776,49 @@ class Widget:
         )
         self.texture = bool(self.ui.get("texture", True))
         self.follow_var.set(self.follow)
-        self.refresh(force_balance=True)
+        if server._is_codex_gateway():
+            self._invalidate_sub2api_balance()
+        if not getattr(self, "_sub2api_refresh_pending", False):
+            self.refresh(force_balance=True)
         self._render()
 
     def save_settings(self):
         cfg = read_config()
         values, model = self._settings_values()
+        gateway = server._is_codex_gateway()
+        base, key = self._entry_value("relay_base"), self._entry_value("relay_key")
+        if gateway:
+            if not server._sub2api_origin(base):
+                self._settings_status = "请填写有效的 HTTPS 供应商地址"
+                self._settings_status_color = BAD
+                self._render()
+                return
+            config_path = Path(CONFIG_PATH).resolve()
+            if key and any((parent / ".git").exists() for parent in config_path.parents):
+                self._settings_status = "查询 Key 只能保存在仓库外的本机配置"
+                self._settings_status_color = BAD
+                self._render()
+                return
         relay = dict(cfg.get("relay") or {})
-        relay.update({
-            "base_url": self._entry_value("relay_base"),
-            "api_key": self._entry_value("relay_key"),
-            "inherit": False,
-        })
-        cfg["relay"] = relay
+        if not gateway:
+            relay.update(base_url=base, api_key=key, inherit=False)
+            cfg["relay"] = relay
         pricing = dict(cfg.get("pricing") or {})
         profile_key = ""
-        if values.get("provider_key") == "custom" and relay["base_url"]:
+        if gateway:
+            profile_key = values.get("profile_key") or server.uuid.uuid4().hex
+            profiles = dict(pricing.get("profiles") or {})
+            profile = dict(profiles.get(profile_key) or {})
+            profile.update(name=self._entry_value("profile_name") or profile.get("name")
+                           or server._url_host(base), base_url=base)
+            if key:
+                profile["sub2api_key"] = key
+            else:
+                profile.pop("sub2api_key", None)
+            profiles[profile_key] = profile
+            pricing.update(profiles=profiles, sub2api_profile=profile_key)
+            cfg["pricing"] = pricing
+        elif values.get("provider_key") == "custom" and relay["base_url"]:
             profile_key = values.get("profile_key") or server._pricing_profile_key(
                 pricing, relay["base_url"], relay["api_key"]
             )
@@ -2793,9 +2882,10 @@ class Widget:
             else:
                 idle_input = idle_cached = idle_output = None
             refresh_sec = max(1, int(float(self._entry_value("refresh_sec", "2") or 2)))
-            balance_refresh_sec = max(
-                3, int(float(self._entry_value("balance_refresh_sec", "8") or 8))
-            )
+            if not gateway:
+                balance_refresh_sec = max(
+                    3, int(float(self._entry_value("balance_refresh_sec", "8") or 8))
+                )
         except ValueError:
             self._settings_status = "开启时段计价需填时段和三项单价，其余数字也要正确"
             self._settings_status_color = BAD
@@ -2806,6 +2896,17 @@ class Widget:
             dict((pricing.get("profiles") or {}).get(profile_key) or {})
             if profile_key else {}
         )
+        if profile_key and "quote_usd_to_cny" in self._entries:
+            text = self._entry_value("quote_usd_to_cny")
+            ratio = server._num(text)
+            if text and (ratio is None or not math.isfinite(ratio) or ratio <= 0):
+                self._settings_status, self._settings_status_color = "报价比例需大于 0，留空只看美元价", BAD
+                self._render()
+                return
+            if text:
+                profile["quote_usd_to_cny"] = ratio
+            else:
+                profile.pop("quote_usd_to_cny", None)
         models = dict(profile.get("models") or {}) if profile_key else dict(pricing.get("models") or {})
         has_idle = bool(idle_windows or idle_weekend or any(idle_prices))
         if model and (any(self._entry_value(key) for key in
@@ -2835,14 +2936,16 @@ class Widget:
             profiles = dict(pricing.get("profiles") or {})
             profiles[profile_key] = profile
             cfg["pricing"]["profiles"] = profiles
-            cfg["pricing"]["profile"] = profile_key
+            if not gateway:
+                cfg["pricing"]["profile"] = profile_key
         else:
             cfg["pricing"].update(multiplier=multiplier, models=models)
         ui = dict(cfg.get("ui") or {})
         ui["follow"] = self.follow
         ui["texture"] = self.texture
         ui["refresh_sec"] = refresh_sec
-        ui["balance_refresh_sec"] = balance_refresh_sec
+        if not gateway:
+            ui["balance_refresh_sec"] = balance_refresh_sec
         ui["compact"] = self.compact
         ui["view"] = self.view
         ui["pos"] = list(self.position)
@@ -2869,6 +2972,74 @@ class Widget:
         self._settings_status = ""
         if not self.compact and self.view == "settings":
             self._render()
+
+    def _lookup_model_price(self, model, prefix):
+        if not model:
+            self._settings_status, self._settings_status_color = "当前没有可查询的模型", GOLD
+            self._render()
+            return
+        fields = {
+            key: self._entries.get(prefix + key) for key in ("input", "cached", "output")
+        }
+        if not all(fields.values()):
+            return
+        before = {key: entry.get() for key, entry in fields.items()}
+        ratio_entry = self._entries.get("quote_usd_to_cny") if prefix == "price_" else None
+        ratio_before = ratio_entry.get().strip() if ratio_entry is not None else None
+        ratio = server._num(ratio_before if ratio_entry is not None else
+                            (self._model_price_profile() or {}).get("quote_usd_to_cny"))
+        if ratio is not None and (not math.isfinite(ratio) or ratio <= 0):
+            ratio = None
+        if getattr(self, "_price_lookup_pending", None) == fields:
+            return
+        self._price_lookup_pending = fields
+        self._settings_status, self._settings_status_color = "正在联网查价…", MUTED
+        self._render()
+
+        def complete(prices, candidates, error):
+            if self._price_lookup_pending is not fields:
+                return
+            self._price_lookup_pending = None
+            if any(self._entries.get(prefix + key) is not entry for key, entry in fields.items()):
+                return
+            if prices:
+                if ratio is None or (ratio_entry is not None and ratio_entry.get().strip() != ratio_before):
+                    cached = " $%g" % prices["cached"] if "cached" in prices else " —"
+                    self._settings_status = "USD/百万：入 $%g · 缓%s · 出 $%g" % (
+                        prices["input"], cached, prices["output"],
+                    )
+                    self._settings_status_color = GOLD
+                    self._render()
+                    return
+                prices = {key: round(value * ratio, 10) for key, value in prices.items()}
+                if not all(map(math.isfinite, prices.values())):
+                    self._settings_status, self._settings_status_color = "报价超出范围，原值已保留", BAD
+                    self._render()
+                    return
+                for key, value in prices.items():
+                    entry = fields[key]
+                    if entry.get() == before[key]:
+                        entry.delete(0, "end")
+                        entry.insert(0, str(value))
+                message = ("参考价已填 · 未保存" if "cached" in prices else
+                           "参考价已填 · 缓存价未改 · 未保存")
+            else:
+                message = "联网查价失败，原值已保留" if error else "未找到唯一可用报价，原值已保留"
+            self._settings_status, self._settings_status_color = message, MINT if prices else GOLD
+            self._render()
+            if candidates:
+                messagebox.showinfo("参考模型", "未确认同款，未填入价格。\n\n" + "\n".join(candidates),
+                                    parent=self.root)
+
+        def fetch():
+            try:
+                prices, candidates = server.pricing_catalog.lookup_model_price(model, with_candidates=True)
+            except (OSError, ValueError):
+                self.root.after(0, complete, None, [], True)
+            else:
+                self.root.after(0, complete, prices, candidates, False)
+
+        threading.Thread(target=fetch, name="model-price-lookup", daemon=True).start()
 
     def _watch_price_sync(self):
         state = server.pricing_catalog.sync_state()
@@ -2900,11 +3071,25 @@ class Widget:
 
     def test_settings(self):
         base = self._entry_value("relay_base").rstrip("/")
+        key = self._entry_value("relay_key")
+        gateway = server._is_codex_gateway()
         self._settings_status = "正在测试…"
         self._settings_status_color = GOLD
         self._render()
 
         def run():
+            if gateway:
+                rate, balance = server._sub2api_billing(
+                    read_config(), {"base_url": base, "sub2api_key": key}, fetch=True
+                )
+                parts = []
+                if rate is not None:
+                    parts.append("倍率 ×%g" % rate)
+                if balance is not None:
+                    parts.append("余额 " + server.format_money(balance["remaining"], balance["currency"]))
+                message = " · ".join(parts) or "未查到倍率或余额，请检查供应商地址和 Key"
+                self.root.after(0, lambda: self._test_done(message, MINT if parts else BAD))
+                return
             try:
                 _text, data = server.report_balance()
                 total = server._balance_total(data)
@@ -2918,7 +3103,7 @@ class Widget:
                 origin = "/".join(root.split("/")[:3])
                 probe = {
                     "base_url": base,
-                    "api_key": self._entry_value("relay_key"),
+                    "api_key": key,
                     "root": root,
                     "origin": origin,
                     "name": "relay",

@@ -1,11 +1,14 @@
-"""Run the installed core's self-tests with synthetic, offline price data."""
+"""Run core pricing and Sub2API self-tests with synthetic, offline data."""
 
 import sys
+import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "plugins" / "api-balance"))
 import server
+import test_online_prices
+import test_sub2api
 
 catalog = {
     "models": {
@@ -30,4 +33,7 @@ if __name__ == "__main__":
     with patch.object(server, "_codex_provider", return_value={}), patch.object(
         server.pricing_catalog, "load", return_value=catalog
     ):
-        sys.exit(server.selftest())
+        failed = server.selftest()
+    suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromModule(module)
+                               for module in (test_sub2api, test_online_prices))
+    sys.exit(failed or not unittest.TextTestRunner().run(suite).wasSuccessful())

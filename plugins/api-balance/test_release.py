@@ -61,7 +61,6 @@ class ReleaseTests(unittest.TestCase):
     def test_mcp_version_comes_from_plugin_manifest(self):
         with open(os.path.join(PLUGIN_DIR, ".codex-plugin", "plugin.json"), encoding="utf-8") as handle:
             manifest = json.load(handle)
-        self.assertEqual(manifest["version"], "2.2.2")
         self.assertEqual(server.SERVER_VERSION, manifest["version"])
 
     def test_launcher_can_recover_a_hidden_widget(self):

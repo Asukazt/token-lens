@@ -20,6 +20,7 @@ import base64
 import copy
 import hashlib
 import hmac
+import http.client
 import json
 import math
 import os
@@ -181,6 +182,8 @@ def relay_config():
     # Codex 换了 provider 就跟随实际在用的地址和 token；旧中转站只留作配置备份。
     provider = _codex_provider()
     provider_base = provider.get("base_url") or ""
+    if _is_codex_gateway(provider_base):
+        return {}
     if base and provider_base:
         if _url_host(base) != _url_host(provider_base):
             base = provider_base
@@ -425,6 +428,109 @@ def parse_usage_v1(payload):
         "plan": data.get("planName") or "",
         "valid": data.get("is_active", data.get("isValid", True)),
     }
+
+
+SUB2API_TTL = 60
+_SUB2API_CACHE = {}
+_SUB2API_LOCK = threading.Lock()
+
+
+class _NoBillingRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _sub2api_origin(base):
+    try:
+        url = urllib.parse.urlsplit(base or "")
+        url.port  # Validate a configured port before using the URL.
+        if (url.scheme == "https" and url.hostname and not url.username and not url.password
+                and "@" not in url.netloc and not url.query and not url.fragment
+                and not re.search(r"[\s\\]", base)):
+            return "https://" + url.netloc
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return ""
+
+
+def _sub2api_path(value):
+    if (isinstance(value, str) and value.startswith("/") and not value.startswith("//")
+            and not re.search(r"[\x00-\x20\x7f\\#]", value)):
+        return value
+    return ""
+
+
+def _sub2api_get(opener, origin, path, key):
+    if not path:
+        return {}
+    try:
+        request = urllib.request.Request(origin + path, headers=_relay_headers({"api_key": key}))
+        with opener.open(request, timeout=5) as response:
+            if response.status != 200:
+                return {}
+            body = response.read(1_048_577)
+            if len(body) > 1_048_576:
+                return {}
+            payload = json.loads(body)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        return {}
+    except (OSError, ValueError, http.client.HTTPException, RecursionError):
+        return {}
+    if isinstance(payload, dict) and payload.get("success") is not False and not payload.get("error"):
+        data = payload.get("data", payload)
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def _billing_number(value):
+    if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+        return None
+    try:
+        number = _num(value)
+    except OverflowError:
+        return None
+    return number if number is not None and math.isfinite(number) else None
+
+
+def _sub2api_billing(config, profile, *, fetch=False):
+    origin = _sub2api_origin(profile.get("base_url"))
+    key = profile.get("sub2api_key")
+    if not origin or not isinstance(key, str) or not re.fullmatch(r"[!-~]+", key):
+        return None, None
+    settings = config.get("sub2api")
+    settings = settings if isinstance(settings, dict) else {}
+    billing = _sub2api_path(settings.get("billing_path", "/v1/sub2api/billing"))
+    usage = _sub2api_path(settings.get("usage_path", "/v1/usage"))
+    identity = (origin, hashlib.sha256(key.encode("ascii")).digest(), billing, usage)
+    cached = _SUB2API_CACHE.get(identity)
+    if cached and time.monotonic() - cached[0] < SUB2API_TTL:
+        return cached[1]
+    if not fetch:
+        return None, None
+    with _SUB2API_LOCK:
+        now = time.monotonic()
+        cached = _SUB2API_CACHE.get(identity)
+        if cached and now - cached[0] < SUB2API_TTL:
+            return cached[1]
+        for item, (at, _) in list(_SUB2API_CACHE.items()):
+            if now - at >= SUB2API_TTL:
+                _SUB2API_CACHE.pop(item, None)
+        opener = urllib.request.build_opener(_NoBillingRedirect())
+        rates = _sub2api_get(opener, origin, billing, key)
+        multiplier = _billing_number(rates.get("effective_rate_multiplier", rates.get("rate_multiplier")))
+        wallet = _sub2api_get(opener, origin, usage, key)
+        remaining = _billing_number(wallet.get("remaining", wallet.get("balance")))
+        unit = wallet.get("unit", "USD")
+        unit = unit.upper() if isinstance(unit, str) else ""
+        balance = None
+        if (remaining is not None and unit in ("USD", "CNY")
+                and wallet.get("isValid") is not False and not (remaining == -1 and wallet.get("subscription"))):
+            balance = {"source": "relay", "format": "sub2api", "currency": unit, "remaining": remaining}
+        result = (multiplier if multiplier is not None and multiplier >= 0 else None, balance)
+        _SUB2API_CACHE[identity] = (time.monotonic(), result)
+        return result
 
 
 def parse_deepseek_balance(payload):
@@ -933,6 +1039,21 @@ def report_balance():
     configured = False
 
     config = _read_json(CONFIG_PATH)
+    if _is_codex_gateway():
+        _, profile = _selected_sub2api_profile(config.get("pricing") or {})
+        _, balance = _sub2api_billing(config, profile, fetch=True)
+        data["sub2api"] = True
+        if balance is not None:
+            name = profile.get("name") or _url_host(profile.get("base_url"))
+            data["relay"] = dict(balance, provider=name)
+            return "【%s】\n- 剩余额度：%s" % (
+                name, format_money(balance["remaining"], balance["currency"])
+            ), data
+        message = ("Sub2API 未返回可用余额。" if profile.get("sub2api_key")
+                   else "请在悬浮窗选择分组，并保存供应商 API 地址与 Key。")
+        data["errors"] = [message]
+        return message, data
+
     detected = pricing_catalog.detect(_active_base_url(config))
     _price_config(config)
 
@@ -1080,6 +1201,24 @@ def _active_base_url(config):
     return base
 
 
+def _is_codex_gateway(base=None):
+    if base is None:
+        base = _codex_provider().get("base_url")
+    try:
+        url = urllib.parse.urlsplit(base or "")
+    except ValueError:
+        return False
+    return (url.scheme in ("http", "https") and url.hostname in ("127.0.0.1", "localhost", "::1")
+            and url.path.rstrip("/") == "/gw/codex/v1")
+
+
+def _selected_sub2api_profile(pricing):
+    key = str(pricing.get("sub2api_profile") or "")
+    profiles = pricing.get("profiles")
+    profile = profiles.get(key) if isinstance(profiles, dict) else None
+    return (key, profile) if isinstance(profile, dict) else ("", {})
+
+
 def _url_host(url):
     return (url or "").split("//")[-1].split("/")[0].split(":")[0].lower()
 
@@ -1143,15 +1282,17 @@ def _bind_pricing_profile(pricing, profile_key, base_url, api_key):
         pricing["profile_bindings"] = bindings
 
 
-def _price_config(config=None):
+def _price_config(config=None, *, fetch_sub2api=False):
     from_disk = not isinstance(config, dict)
     config = config if not from_disk else _read_json(CONFIG_PATH)
     pricing = dict(config.get("pricing") or {})
-    active_base = _active_base_url(config)
+    gateway = _is_codex_gateway()
+    selected_profile, gateway_profile = _selected_sub2api_profile(pricing) if gateway else ("", {})
+    active_base = (gateway_profile.get("base_url") or "") if gateway else _active_base_url(config)
     candidates = _pricing_profiles(pricing, active_base)
     catalog = pricing_catalog.load()
     detected = pricing_catalog.detect(active_base)
-    if active_base and str(pricing.get("provider_base") or "") != active_base:
+    if not gateway and active_base and str(pricing.get("provider_base") or "") != active_base:
         previous = (pricing.get("provider"), pricing.get("provider_base"), pricing.get("profile"))
         pricing["provider"] = detected or ("custom" if candidates else "")
         pricing["provider_base"] = active_base
@@ -1168,19 +1309,20 @@ def _price_config(config=None):
     selected = str(pricing.get("provider") or "").strip()
     if selected not in pricing_catalog.PROVIDERS:
         selected = ""
-    provider = (
+    provider = "custom" if gateway else (
         selected
         or pricing_catalog.detect(_active_base_url(config))
         or pricing_catalog.detect_hint(_active_base_url(config))
     )
     if not provider and candidates:
         provider = "custom"
-    profile_key = (
+    profile_key = selected_profile if gateway else (
         _pricing_profile_key(pricing, active_base, _active_api_key(config))
         if provider == "custom" else ""
     )
-    profile = candidates.get(profile_key) or {}
-    ambiguous = provider == "custom" and len(candidates) > 1 and not profile_key
+    profile = gateway_profile if gateway else candidates.get(profile_key) or {}
+    ambiguous = (not profile_key if gateway else
+                 provider == "custom" and len(candidates) > 1 and not profile_key)
     # 官方平台按官网价，不复用中转站的分组倍率。
     default_multiplier = (
         1.0 if pricing.get("profiles") or provider in ("dashscope", "deepseek", "ark")
@@ -1189,10 +1331,11 @@ def _price_config(config=None):
     multiplier = _num(profile.get("multiplier"), default_multiplier)
     if multiplier is None or not math.isfinite(multiplier) or multiplier < 0:
         multiplier = 1.0
+    automatic, _ = _sub2api_billing(config, profile, fetch=fetch_sub2api) if gateway else (None, None)
     meta = dict(pricing_catalog.PROVIDERS.get(provider) or {})
     if profile_key:
         models = dict(profile.get("models") or {})
-    elif not pricing.get("profiles") or provider in ("dashscope", "deepseek", "ark"):
+    elif not gateway and (not pricing.get("profiles") or provider in ("dashscope", "deepseek", "ark")):
         models = dict(pricing.get("models") or {})
     else:
         models = {}
@@ -1201,13 +1344,15 @@ def _price_config(config=None):
         if model in official and isinstance(manual.get("idle"), dict):
             official[model] = dict(official[model], idle=manual["idle"])
     return {
-        "profile": profile,
+        "profile": {key: value for key, value in profile.items() if key != "sub2api_key"},
         "profile_requested": str(pricing.get("profile") or ""),
         "profile_key": profile_key,
         "profile_name": profile.get("name") or profile_key,
         "profile_ambiguous": ambiguous,
         "reference": {} if ambiguous else REFERENCE_PRICES,
-        "multiplier": multiplier,
+        "multiplier": multiplier if automatic is None else automatic,
+        "manual_multiplier": multiplier,
+        "auto_multiplier": automatic,
         "models": models,
         "provider": provider,
         "official": official,
@@ -1595,7 +1740,7 @@ def usage_report(max_days=45):
     now = datetime.now().astimezone()
     cutoff = now - timedelta(days=max_days)
     titles, index_updated = _read_session_titles()
-    price_config = _price_config()
+    price_config = _price_config(fetch_sub2api=True)
     files = _scan_sessions(max_days=max_days, price_config=price_config)
     threads = {}
     all_turns = []
@@ -1809,6 +1954,8 @@ def _balance_source(data):
 
 
 def _record_balance_sample(data):
+    if data.get("sub2api"):
+        return
     total = _balance_total(data)
     if total is None:
         return
@@ -1882,6 +2029,8 @@ def _balance_history(hours=24, source=""):
 
 
 def cached_balance(max_age=8.0, force=False):
+    if _is_codex_gateway():
+        return report_balance()  # The group-scoped Sub2API cache also covers forced widget refreshes.
     now = time.time()
     with _BALANCE_LOCK:
         if (
@@ -1901,8 +2050,9 @@ def widget_snapshot(max_age=8.0, force=False):
     data = dict(data)
     data["text"] = text
     data["usage"] = usage_report()
-    data["balance_history"] = _balance_history(source=_balance_source(data))
-    data["cache_age"] = round(max(0.0, time.time() - _BALANCE_CACHE["at"]), 1)
+    if not data.get("sub2api"):
+        data["balance_history"] = _balance_history(source=_balance_source(data))
+        data["cache_age"] = round(max(0.0, time.time() - _BALANCE_CACHE["at"]), 1)
     return data
 
 

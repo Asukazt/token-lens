@@ -1,7 +1,7 @@
 {
   "name": "api-balance",
-  "version": "2.2.2",
-  "description": "Token Lens：在 ChatGPT 窗口内实时查看余额、逐对话 token 用量、模型与费用估算。",
+  "version": "2.3.0",
+  "description": "Token Lens：在 Codex 窗口内查看余额、逐对话 token 用量、估算费用和模型参考价。",
   "author": {
     "name": "local"
   },
@@ -39,8 +39,8 @@
   },
   "interface": {
     "displayName": "Token Lens · 用量账本",
-    "shortDescription": "余额、逐对话 token、模型与费用估算，贴在 ChatGPT 窗口内",
-    "longDescription": "在 ChatGPT 窗口内实时显示余额、代金券、逐对话 token 与费用估算。费用按模型单价和分组倍率计算，支持忙闲时段，缓存命中价优先采用官网实价。小窗可最小化为金额，长按拖动，始终限制在 ChatGPT 窗口内，切出或关闭时立即隐藏。",
+    "shortDescription": "余额、逐对话 token、费用估算和模型参考价，贴在 Codex 窗口内",
+    "longDescription": "在 Codex 窗口内查看余额、代金券、逐对话 token 与费用估算。支持按模型名联网查参考价，型号不确定时只列候选。可按中转分组设置单价、倍率与忙闲时段；Codex++ 聚合模式手动选组后，支持从 Sub2API 读取余额与倍率。参考价不等于供应商实际扣费。",
     "developerName": "local",
     "category": "Productivity",
     "capabilities": [
