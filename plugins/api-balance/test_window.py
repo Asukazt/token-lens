@@ -1,3 +1,4 @@
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -6,6 +7,57 @@ import widget_v2 as widget
 
 
 class WindowTests(unittest.TestCase):
+    def test_open_reports_hidden_widget_as_an_error(self):
+        replies = {"ping": "pong", "visibility": "no-host"}
+        with patch.object(widget.server, "_widget_command",
+                          side_effect=lambda command, timeout: replies[command]), \
+                patch.object(widget.server.time, "sleep"), \
+                patch.object(widget.server.time, "monotonic", side_effect=range(30)), \
+                patch.object(widget.server.subprocess, "Popen"):
+            result = widget.server.run_tool("open_widget", {})
+        self.assertTrue(result.get("isError"))
+        self.assertIn("widget.cmd", result["content"][0]["text"])
+
+    def test_open_waits_for_a_new_widget_to_become_visible(self):
+        replies = {"ping": iter(("", "pong")), "visibility": iter(("hidden", "visible"))}
+        with patch.object(widget.server, "_widget_command",
+                          side_effect=lambda command, timeout: next(replies[command])), \
+                patch.object(widget.server.time, "sleep"), \
+                patch.object(widget.server.subprocess, "Popen"):
+            self.assertTrue(widget.server.open_widget()[0])
+        self.assertEqual(list(replies["visibility"]), [])
+
+    def test_manual_launch_replaces_widget_without_a_host(self):
+        for host, visibility, replaced in (
+            (100, "no-host", True), (None, "no-host", False), (100, "hidden", False),
+        ):
+            with self.subTest(host=host, visibility=visibility):
+                app = Mock()
+                control = Mock()
+                replies = {"ping": "pong", "visibility": visibility, "quit": "bye"}
+                with patch.object(sys, "argv", ["widget_v2.py", "--recover-hidden"]), \
+                        patch.object(widget, "acquire_control_socket", side_effect=[None, control]), \
+                        patch.object(widget, "_ask_running", side_effect=replies.__getitem__), \
+                        patch.object(widget, "find_host_hwnd", return_value=host), \
+                        patch.object(widget.time, "sleep"), \
+                        patch.object(widget.server.pricing_catalog, "ensure_fresh"), \
+                        patch.object(widget, "write_state"), \
+                        patch.object(widget, "Widget", return_value=app):
+                    self.assertEqual(widget.main(), 0)
+                self.assertEqual(app.root.mainloop.called, replaced)
+
+    def test_visibility_requires_a_host_and_a_visible_native_window(self):
+        app = self.make_widget()
+        app._window_hwnd = 200
+        for host, shown, expected in (
+            (False, True, b"no-host"), (True, False, b"hidden"), (True, True, b"visible"),
+        ):
+            with self.subTest(host=host, shown=shown), \
+                    patch.object(widget, "host_alive", return_value=host), \
+                    patch.object(widget, "find_host_hwnd", return_value=None), \
+                    patch.object(widget.user32, "IsWindowVisible", return_value=shown):
+                self.assertEqual(app._visibility(), expected)
+
     def test_failed_refresh_reaches_the_deferred_ui_callback(self):
         app = self.make_widget()
         app.balance_refresh_sec = 8

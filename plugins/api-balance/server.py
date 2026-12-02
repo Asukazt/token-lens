@@ -38,7 +38,12 @@ from datetime import datetime, timedelta, timezone
 import pricing_catalog
 
 SERVER_NAME = "api-balance"
-SERVER_VERSION = "2.0.1"
+HERE = os.path.dirname(os.path.abspath(__file__))
+try:
+    with open(os.path.join(HERE, ".codex-plugin", "plugin.json"), encoding="utf-8") as handle:
+        SERVER_VERSION = json.load(handle)["version"]
+except (OSError, KeyError, ValueError):
+    SERVER_VERSION = "unknown"
 PROTOCOL_VERSION = "2024-11-05"
 BSS_VERSION = "2017-12-14"
 BSS_ENDPOINT = "https://business.aliyuncs.com/"
@@ -47,7 +52,6 @@ VOLC_REGION = "cn-north-1"
 VOLC_SERVICE = "billing"
 VOLC_VERSION = "2022-01-01"
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = pricing_catalog.DATA_DIR
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 CACHE_PATH = os.path.join(DATA_DIR, ".relay_cache.json")
@@ -851,27 +855,32 @@ def widget_state():
 
 
 def open_widget(plugin_config=None):
-    if widget_running():
-        return True, "悬浮窗已经在运行了。"
-
-    pythonw = sys.executable
-    if pythonw.lower().endswith("python.exe"):
-        pythonw = pythonw[: -len("python.exe")] + "pythonw.exe"
-    if not os.path.exists(pythonw):
+    if not widget_running():
         pythonw = sys.executable
+        if pythonw.lower().endswith("python.exe"):
+            pythonw = pythonw[: -len("python.exe")] + "pythonw.exe"
+        if not os.path.exists(pythonw):
+            pythonw = sys.executable
 
-    args = [WIDGET_SCRIPT]
-    if plugin_config:
-        args.extend(["--plugin-config", plugin_config])
-    flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-    subprocess.Popen([pythonw] + args, cwd=HERE, creationflags=flags, close_fds=True)
+        args = [WIDGET_SCRIPT]
+        if plugin_config:
+            args.extend(["--plugin-config", plugin_config])
+        flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        subprocess.Popen([pythonw] + args, cwd=HERE, creationflags=flags, close_fds=True)
 
-    deadline = time.time() + 12
-    while time.time() < deadline:
-        if widget_running():
-            return True, "悬浮窗已打开，贴在 ChatGPT 窗口右上角。"
+    deadline = time.monotonic() + 12
+    visibility = ""
+    while time.monotonic() < deadline:
+        try:
+            visibility = _widget_command("visibility", 1.5).strip()
+        except OSError:
+            pass
+        if visibility == "visible":
+            return True, "悬浮窗已显示在 ChatGPT 窗口内。"
         time.sleep(0.25)
-    return False, "悬浮窗启动超时，检查目录下的 widget.log。"
+    if visibility == "unknown":
+        return False, "运行中的悬浮窗版本无法确认可见状态。请关闭它，再从资源管理器双击 widget.cmd。"
+    return False, "未能确认悬浮窗已显示。请还原 ChatGPT 窗口；仍未显示时，从资源管理器双击 widget.cmd。"
 
 
 def _autostart_widget():

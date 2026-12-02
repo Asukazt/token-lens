@@ -12,7 +12,14 @@
 
 Windows 上运行的 Codex 插件（`api-balance@local`）：余额悬浮窗、逐会话 token 账本、模型费用估算与分时计价。
 
-## 本次更新（2026-11-30 · v2.2.1）
+## 本次更新（2026-12-02 · v2.2.2）
+
+- **修复数据目录选择**：优先使用 `API_BALANCE_DATA_DIR`；未设置时，若 `%USERPROFILE%\.codex\token-lens\config.json` 已存在则沿用该目录，首次安装仍使用插件目录。原配置和历史不会再因目录选错而看起来消失。
+- **修正 MCP 版本上报**：服务端版本改为从插件清单读取，不再固定上报旧版本。
+- **确认可见后才报告打开**：悬浮窗只有在确认主机窗口和原生窗口均可见时才返回「已打开」。从资源管理器启动 `widget.cmd` 时，可接替因找不到 Codex 窗口而留在隔离状态的旧实例。
+- **补充回归测试**：覆盖数据目录选择、版本读取和悬浮窗可见状态。
+
+## 历史更新（2026-11-30 · v2.2.1）
 
 - **两种币种同时显示**：总览并列展示站点返回的美元余额与本机人民币估费，不再出现「币种不同」提示；两处金额各按自身币种的原数值展示，不套用汇率换算。
 - **界面视觉统一**：双主题共用一套色彩变量，图表刻度、开关、底栏图标和设置表单重新对齐，数字与金额格式统一。
@@ -70,7 +77,7 @@ cd token-lens
 
 也可使用仓库的 **Code → Download ZIP**，或直接下载 **Releases** 页的发布包，解压后进入项目根目录：
 
-- 发布包：[v2.2.1 · Token Lens 2.2.1](https://github.com/Asukazt/token-lens/releases/tag/v2.2.1)（`token-lens-2.2.1.zip`）
+- 发布包：[v2.2.2 · Token Lens 2.2.2](https://github.com/Asukazt/token-lens/releases/tag/v2.2.2)（`token-lens-2.2.2.zip`）
 - 全部版本：[Releases](https://github.com/Asukazt/token-lens/releases)
 
 ## 安装
@@ -97,6 +104,7 @@ cd token-lens
 ## 使用
 
 - 在对话中询问余额、用量，或打开／关闭悬浮窗。
+- 如果悬浮窗没有出现，先还原 Codex 窗口，再从 Windows 资源管理器双击 `plugins\api-balance\widget.cmd`。它可以接替找不到 Codex 窗口的旧实例。启动器优先使用 `API_BALANCE_DATA_DIR`，否则在 `%USERPROFILE%\.codex\token-lens\config.json` 存在时使用该目录。
 - 悬浮窗包含总览、对话、用量和设置四个页签。
 - 点击标题栏的太阳／月亮图标，或在悬浮窗右键菜单切换日间／夜间主题。主题会在重启后保留。
 - 点击总览的费用卡片可打开对话或用量页。鼠标悬停在七日图的柱上可查看当天的 token 数和轮次。

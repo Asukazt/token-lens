@@ -330,7 +330,6 @@ class Widget:
         if isinstance(cached, dict) and cached.get("text") and cached.get("usage"):
             self.snapshot = cached
         self.last_error = ""
-        self.visible = True
         self.busy = False
         self.fetching = False
         self._host_origin = None
@@ -425,9 +424,12 @@ class Widget:
             display_position = self.position
         self._apply_geometry(*display_position)
         self._render()
-        self.root.deiconify()
+        self.visible = bool(rect)
+        if self.visible:
+            self.root.deiconify()
+        self._window_hwnd = user32.GetAncestor(self.root.winfo_id(), 2)
         threading.Thread(target=self._accept_loop, daemon=True).start()
-        write_state({"running": True, "pid": os.getpid(), "visible": True})
+        write_state({"running": True, "pid": os.getpid(), "visible": self.visible})
         self.root.after(220, self.tick)
         self.root.after(300, self.refresh)
         self.root.after(int(self.refresh_sec * 1000), self._periodic_refresh)
@@ -448,6 +450,8 @@ class Widget:
                 try:
                     if command == "ping":
                         conn.sendall(b"pong")
+                    elif command == "visibility":
+                        conn.sendall(self._visibility())
                     elif command == "quit":
                         conn.sendall(b"bye")
                         self.root.after(0, self.quit)
@@ -474,6 +478,13 @@ class Widget:
                         conn.sendall(b"unknown")
                 except OSError:
                     continue
+
+    def _visibility(self):
+        if not (host_alive(self._host_hwnd) or find_host_hwnd()):
+            return b"no-host"
+        if self.visible and user32.IsWindowVisible(self._window_hwnd):
+            return b"visible"
+        return b"hidden"
 
     def _state(self):
         host = find_host_window()
@@ -3004,14 +3015,17 @@ def main():
     control = acquire_control_socket()
     if control is None:
         if _ask_running("ping") == "pong":
-            return 0
-        _ask_running("quit")
-        deadline = time.time() + 8
-        while time.time() < deadline and control is None:
+            if not ("--recover-hidden" in sys.argv and find_host_hwnd()
+                    and _ask_running("visibility") == "no-host"):
+                return 0
+            if _ask_running("quit") != "bye":
+                return 1
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and control is None:
             time.sleep(0.25)
             control = acquire_control_socket()
         if control is None:
-            return 0
+            return 1
     plugin_config = None
     server.pricing_catalog.ensure_fresh()
     try:

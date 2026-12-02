@@ -15,7 +15,13 @@ import urllib.request
 from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.environ.get("API_BALANCE_DATA_DIR") or HERE
+DEFAULT_DATA_DIR = os.path.join(os.path.expanduser("~"), ".codex", "token-lens")
+if not os.environ.get("API_BALANCE_DATA_DIR") and not os.path.exists(
+    os.path.join(DEFAULT_DATA_DIR, "config.json")
+):
+    DEFAULT_DATA_DIR = HERE
+os.environ.setdefault("API_BALANCE_DATA_DIR", DEFAULT_DATA_DIR)
+DATA_DIR = os.environ["API_BALANCE_DATA_DIR"]
 CACHE = os.path.join(DATA_DIR, "pricing_cache.json")
 TTL = 12 * 3600
 
