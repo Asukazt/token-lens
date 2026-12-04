@@ -55,7 +55,7 @@ PROVIDERS = {
         "label": "火山方舟",
         "hosts": ["ark.cn-beijing.volces.com", "ark.cn-shanghai.volces.com"],
         "suffixes": [".volces.com", ".volcengineapi.com"],
-        "source": "https://www.volcengine.com/docs/82379/1099320",
+        "source": "https://console.volcengine.com/ark/region%3Acn-beijing/docs/model-pricing",
         "schedule": "工作日 09:00-12:00、14:00-18:00 高峰，其余闲时",
         "idle": {
             "windows": [

@@ -1,14 +1,47 @@
 import unittest
-from unittest.mock import Mock
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, patch
 
 import widget_v2 as widget
 
 
 class ConversationCostTests(unittest.TestCase):
+    def test_tracked_conversation_keeps_its_model_when_other_chat_is_newer(self):
+        now = datetime.now(timezone.utc)
+        bailian = "阿里云/deepseek-v4.1-flash-1017"
+        model = "deepseek-v4.1-flash-1017"
+        files = {
+            thread: {"thread_id": thread, "thread_source": "user", "turns": {
+                "turn": {"at": (now - timedelta(minutes=minutes)).isoformat(), "model": name,
+                         "usage": {"input_tokens": 1_000_000, "total_tokens": 1_000_000}},
+            }}
+            for thread, name, minutes in (("other", "gpt-6.2-sol", 1), ("selected", bailian, 2))
+        }
+        price = {"provider": "dashscope", "official": {model: {"input": 2, "cached": 0.2, "output": 8}},
+                 "models": {}, "reference": {}, "multiplier": 1, "catalog": {}}
+        server = widget.server
+        with patch.object(server, "_scan_sessions", return_value=files), \
+                patch.object(server, "_read_session_titles", return_value=({}, {})), \
+                patch.object(server, "_price_config", return_value=price), \
+                patch.object(server, "cached_balance", return_value=("", {"gateway": True})), \
+                patch.object(server, "_read_json", return_value={"ui": {"tracked_thread": "selected"}}):
+            recent = server.usage_report()
+            tracked = server.widget_snapshot()["usage"]
+            absent = server.usage_report(tracked_thread="not-found")
+        self.assertEqual(recent["current"]["model"], "gpt-6.2-sol")
+        self.assertEqual(tracked["current"]["model"], bailian)
+        self.assertEqual(tracked["current"]["cost"], 2)
+        self.assertEqual(tracked["pricing"]["current_source"], "official")
+        self.assertEqual(tracked["today"], recent["today"])
+        self.assertIsNone(absent["current"])
+        app = widget.Widget.__new__(widget.Widget)
+        app.snapshot = {"usage": absent}
+        self.assertEqual(app._usage_parts()[3], "")
+
     def test_ledger_uses_raw_cost_instead_of_highlighting_current_conversation(self):
         app = widget.Widget.__new__(widget.Widget)
         app.compact = False
-        app._text, app._line, app._rrect, app._dot = Mock(), Mock(), Mock(), Mock()
+        app._text, app._line, app._rrect, app._dot, app._hit = (Mock() for _ in range(5))
         threads = [
             {"id": "current", "cost": 0.184},
             {"id": "expensive", "cost": 15.477},

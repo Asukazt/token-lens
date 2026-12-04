@@ -30,7 +30,7 @@ import server  # noqa: E402
 from widget_theme import (  # noqa: E402
     ACCENT_PANEL, BAD, BORDER, CARD_BORDER, CHART_ACTIVE, CHART_BASE, CHART_OUTLINE,
     CORAL, DIM, DISTRIBUTION_SECONDARY, DISTRIBUTION_TERTIARY, GOLD, INK, MINT,
-    MUTED, ON_ACCENT, PALETTES, PANEL, PANEL_2, SWITCH_KNOB, TEXT, TEXTURE, TRANSPARENT,
+    LENS, MUTED, ON_ACCENT, PALETTES, PANEL, PANEL_2, SWITCH_KNOB, TEXT, TEXTURE, TRANSPARENT,
 )
 
 CONFIG_PATH = server.CONFIG_PATH
@@ -501,7 +501,7 @@ class Widget:
             "front": _process_name(_foreground_pid()),
             "tick_hz": round(self._tick_hz, 1),
             "last_error": self.last_error,
-            "data": {} if self.last_data.get("sub2api") else self.last_data,
+            "data": {} if self.last_data.get("gateway") or self.last_data.get("sub2api") else self.last_data,
         }
 
     def _reload(self):
@@ -812,7 +812,7 @@ class Widget:
         today = usage.get("today") or {}
         week = usage.get("week") or {}
         model = current.get("model") or ""
-        if not model:
+        if not model and not usage.get("tracked_thread"):
             for item in usage.get("recent_turns") or []:
                 model = item.get("model") or ""
                 if model:
@@ -828,7 +828,7 @@ class Widget:
         current_tokens = (current.get("tokens") or {})
         today_tokens = (today.get("tokens") or {})
         x, right = 27, w - 27
-        self._rrect(d, 14, 66, w - 14, 184, PANEL_RADIUS, fill=PANEL, outline=BORDER)
+        self._rrect(d, 14, 66, w - 14, 147, PANEL_RADIUS, fill=PANEL, outline=BORDER)
         self._text(d, x, 84, self._fit_text(bal["label"], w - 150, 10), 10, MUTED)
         if self.fetching:
             status, status_color = "刷新中", GOLD
@@ -843,79 +843,79 @@ class Widget:
         self._text(d, right, 84, status, 8, status_color, bold=True, anchor="rm")
 
         amount, _, currency_label = server.format_money(bal["total"], bal["currency"]).partition(" ")
-        label_width = _font(12 * SCALE).getlength(currency_label) / SCALE
-        amount = self._fit_text(amount, right - x - label_width - 8, 34, numeric=True)
-        self._text(d, x, 114, amount, 34, TEXT, bold=True, numeric=bool(currency_label))
+        label_width = _font(10 * SCALE).getlength(currency_label) / SCALE
+        amount = self._fit_text(amount, right - x - label_width - 8, 25, numeric=True)
+        self._text(d, x, 111, amount, 25, TEXT, bold=True, numeric=bool(currency_label))
         if currency_label:
-            amount_width = _font(34 * SCALE, numeric=True).getlength(amount) / SCALE
-            self._text(d, x + amount_width + 8, 121, currency_label, 12, DIM)
+            amount_width = _font(25 * SCALE, numeric=True).getlength(amount) / SCALE
+            self._text(d, x + amount_width + 7, 109, currency_label, 10, DIM)
         expiry_days = _days_left(bal["expiry"]) if bal.get("expiry") else None
         expiry_text = ("剩 %d 天" % expiry_days) if expiry_days is not None and expiry_days >= 0 else ""
-        detail = self._fit_text(bal["detail"], right - x - (72 if expiry_text else 0), 9)
-        self._text(d, x, 140, detail, 9, MUTED)
+        detail = self._fit_text(bal["detail"], right - x - (72 if expiry_text else 0), 8)
+        self._text(d, x, 130, detail, 8, MUTED)
         if expiry_text:
-            self._text(d, right, 140, expiry_text, 8, DIM, anchor="rm")
+            self._text(d, right, 130, expiry_text, 8, DIM, anchor="rm")
 
         ratio = bal.get("ratio")
         if ratio is not None:
             fraction = max(0.0, min(1.0, ratio))
-            self._rrect(d, x, 155, right, 159, 2, fill=PANEL_2)
+            self._rrect(d, x, 137, right, 141, 2, fill=PANEL_2)
             if fraction > 0:
-                self._rrect(d, x, 155, x + max(4, (right - x) * fraction), 159, 2,
+                self._rrect(d, x, 137, x + max(4, (right - x) * fraction), 141, 2,
                             fill=CORAL)
-            self._text(d, x, 171, "%d%% 可用" % round(fraction * 100), 8, DIM)
+            self._text(d, x, 143, "%d%% 可用" % round(fraction * 100), 7, DIM)
         pricing = ((self.snapshot or {}).get("usage") or {}).get("pricing") or {}
         group = pricing.get("profile_name") or ""
         right_hint = (group + " · " if group else "") + "倍率 %g×" % multiplier
         if pricing.get("profile_ambiguous"):
             right_hint = "请选择计价分组"
-        self._text(d, right, 171, self._fit_text(right_hint, w - 132, 8),
-                   8, DIM, anchor="rm")
+        self._text(d, right, 143, self._fit_text(right_hint, w - 132, 7),
+                   7, DIM, anchor="rm")
 
         middle = w / 2
-        for left, edge, view in ((14, middle - 4, "conversations"),
-                                 (middle + 4, w - 14, "usage")):
-            hit = "card:" + view
-            hot = self._hover_hit == hit
-            self._rrect(d, left, 193, edge, 260, PANEL_RADIUS,
-                        fill=PANEL_2 if hot else PANEL, outline=BORDER)
-            self._line(d, [(edge - 20, 205), (edge - 15, 208), (edge - 20, 211)],
-                       CORAL if hot else DIM)
-            self._hit(left, 193, edge, 260, hit)
-        left_x, right_x = 27, middle + 17
-        self._text(d, left_x, 207, "本对话 · 估", 8, MUTED)
+        current_hit, today_hit = "card:conversations", "card:usage"
+        hot = self._hover_hit in (current_hit, today_hit)
+        self._rrect(d, 14, 157, w - 14, 262, PANEL_RADIUS,
+                    fill=PANEL_2 if hot else PANEL, outline=BORDER)
+        self._rrect(d, 14, 157, 18, 262, 1.5, fill=LENS)
+        tracked = ((self.snapshot or {}).get("usage") or {}).get("tracked_thread")
+        self._text(d, 28, 177, "跟踪对话" if tracked else "本对话", 9, MUTED, bold=True)
+        self._hit(14, 157, middle, 262, current_hit)
         current_known = current.get("cost") is not None and current.get("cost_known", False)
         current_cost = server.format_money(current["cost"], currency) if current_known else "未设价"
-        self._text(d, left_x, 228, current_cost, 17 if current_known else 14,
+        self._text(d, 28, 211, current_cost, 27 if current_known else 16,
                    TEXT, bold=True, numeric=current_known)
-        self._text(d, left_x, 247, "%s tokens · %s 轮" % (
+        self._text(d, 29, 241, "%s tokens · %s 轮" % (
             _short_tokens(current_tokens.get("total_tokens")), current.get("turns") or 0
-        ), 7.5, DIM)
-        self._text(d, right_x, 207, "今日 · 估" if today.get("cost_known", True) else "今日估算下限", 8, MUTED)
+        ), 8, DIM)
+        self._line(d, [(middle, 173), (middle, 246)], BORDER, 0.7)
+        self._hit(middle, 157, w - 14, 262, today_hit)
+        self._text(d, middle + 15, 177,
+                   "今日" if today.get("cost_known", True) else "今日估算下限", 8, MUTED)
         today_cost = server.format_money(today.get("cost"), currency)
         today_known = today.get("cost") is not None
-        self._text(d, right_x, 228, today_cost,
-                   19 if today_known else 14, TEXT, bold=True, numeric=today_known)
-        self._text(d, right_x, 247, "%s tokens · %s 轮" % (
+        self._text(d, middle + 15, 211, today_cost,
+                   17 if today_known else 14, TEXT, bold=True, numeric=today_known)
+        self._text(d, middle + 15, 241, "%s tok · %s 轮" % (
             _short_tokens(today_tokens.get("total_tokens")), today.get("turns") or 0
-        ), 7.5, DIM)
+        ), 7, DIM)
 
         week_prefix = "" if week.get("cost_known", True) else "估算下限 "
         summary = _short_tokens((week.get("tokens") or {}).get("total_tokens")) + " tokens"
         if week.get("cost") is not None:
             summary += "  ·  " + week_prefix + server.format_money(week["cost"], currency)
         series = ((self.snapshot or {}).get("usage") or {}).get("series") or []
-        self._draw_chart(d, 18, 296, w - 36, 94, series, "近 7 天", summary)
+        self._draw_chart(d, 18, 279, w - 36, 94, series, "近 7 天", summary)
 
-        self._line(d, [(18, 410), (w - 18, 410)], BORDER, 0.7)
+        self._line(d, [(18, 391), (w - 18, 391)], BORDER, 0.7)
         pricing = ((self.snapshot or {}).get("usage") or {}).get("pricing") or {}
         provider_label = (pricing.get("catalog") or {}).get("label") or ""
-        self._text(d, 18, 427,
+        self._text(d, 18, 408,
                    self._fit_text("当前模型" + (" · " + provider_label if provider_label else ""),
                                   200, 8),
                    8, MUTED)
         model_name = server.model_display_name(model) if model else "等待首轮对话"
-        self._text(d, 18, 447, self._fit_text(model_name, 235, 13, bold=True),
+        self._text(d, 18, 428, self._fit_text(model_name, 235, 13, bold=True),
                    13, TEXT, bold=True)
         configured = (pricing.get("models") or {}).get(model)
         official = pricing.get("current_entry") if pricing.get("provider") else None
@@ -932,9 +932,9 @@ class Widget:
         else:
             price_label, price_color = "未设价", MUTED
         chip_w = 62
-        self._rrect(d, w - 18 - chip_w, 433, w - 18, 451, PILL_RADIUS,
+        self._rrect(d, w - 18 - chip_w, 414, w - 18, 432, PILL_RADIUS,
                     fill=PANEL_2, outline=BORDER, width=0.6)
-        self._text(d, w - 18 - chip_w / 2.0, 442, price_label, 7.5,
+        self._text(d, w - 18 - chip_w / 2.0, 423, price_label, 7.5,
                    price_color, anchor="mm")
         transition = pricing.get("idle_transition") or {}
         if transition:
@@ -943,7 +943,7 @@ class Widget:
                 "闲时" if to_idle else "忙时",
                 _duration_short(transition.get("seconds")),
             )
-            self._text(d, w - 18, 426, self._fit_text(hint, 140, 8.5),
+            self._text(d, w - 18, 407, self._fit_text(hint, 140, 8.5),
                        8.5, GOLD if to_idle else DIM, anchor="rm")
 
         parts = (
@@ -953,15 +953,15 @@ class Widget:
         )
         for idx, (label, value) in enumerate(parts):
             px = 18 + idx * 119
-            self._text(d, px, 470, label, 7.5, DIM)
-            self._text(d, px + 29, 470, _short_tokens(value), 8.5, MUTED, numeric=True)
+            self._text(d, px, 451, label, 7.5, DIM)
+            self._text(d, px + 29, 451, _short_tokens(value), 8.5, MUTED, numeric=True)
 
-        self._line(d, [(18, 489), (w - 18, 489)], BORDER, 0.7)
-        self._text(d, 18, 505, "最近轮次", 9, TEXT, bold=True)
-        self._text(d, w - 18, 505, "费用均为估算", 7, DIM, anchor="rm")
+        self._line(d, [(18, 470), (w - 18, 470)], BORDER, 0.7)
+        self._text(d, 18, 486, "最近轮次", 9, TEXT, bold=True)
+        self._text(d, w - 18, 486, "费用均为估算", 7, DIM, anchor="rm")
         rows = ((self.snapshot or {}).get("usage") or {}).get("recent_turns") or []
         for idx, item in enumerate(rows[:2]):
-            y = 528 + idx * 28
+            y = 509 + idx * 28
             at = item.get("at") or ""
             try:
                 time_text = datetime.fromisoformat(at).strftime("%H:%M")
@@ -1148,8 +1148,13 @@ class Widget:
         multiplier = _num(pricing.get("multiplier"), 1.0)
         self._text(d, 18, 77, "对话账本", 17, TEXT, bold=True)
         self._text(d, 94, 79, "最近 45 天 · %d 段" % len(threads), 8, DIM)
-        self._text(d, 18, 106, "历史计价快照 · 逐轮估费",
-                   7.2, MUTED)
+        tracked = usage.get("tracked_thread")
+        if tracked:
+            self._text(d, 18, 106, "跟踪对话" if current else "未找到跟踪对话", 7.2, MUTED)
+            self._text(d, 105, 106, "恢复最近活动", 7.2, CORAL)
+            self._hit(97, 94, 182, 116, "track_thread:")
+        else:
+            self._text(d, 18, 106, "最近活动", 7.2, MUTED)
         self._text(d, w - 18, 106, "× %.2f" % multiplier, 8, CORAL,
                    bold=True, numeric=True, anchor="rm")
         self._line(d, [(18, 120), (w - 18, 120)], BORDER, 0.7)
@@ -1157,9 +1162,13 @@ class Widget:
         if not threads:
             self._text(d, w / 2.0, 300, "还没有可读取的对话记录", 9, MUTED, anchor="mm")
             return
-        for idx, item in enumerate(threads[:7]):
+        visible = threads[:7]
+        if tracked and current and current not in visible:
+            visible = [current] + visible[:6]
+        for idx, item in enumerate(visible):
             y = 135 + idx * 63
-            is_current = item.get("id") and item.get("id") == current.get("id")
+            thread_id = item.get("id")
+            is_current = thread_id and thread_id == current.get("id")
             if is_current:
                 self._rrect(d, 12, y - 12, w - 12, y + 46, PANEL_RADIUS,
                             fill=ACCENT_PANEL, outline=BORDER)
@@ -1193,6 +1202,10 @@ class Widget:
                        bold=is_current, numeric=cost is not None, anchor="rm")
             self._text(d, w - 22, y + 24, _short_tokens(token_count) + " tok",
                        7.2, MUTED, numeric=True, anchor="rm")
+            if thread_id:
+                label = "跟踪中" if thread_id == tracked else "跟踪"
+                self._text(d, w - 22, y + 39, label, 7.2, CORAL, anchor="rm")
+                self._hit(16, y - 10, w - 16, y + 48, "track_thread:" + thread_id)
 
     def _entry_colors(self):
         colors = self._colors
@@ -1313,7 +1326,7 @@ class Widget:
         )
         _, _, _, model, _ = self._usage_parts()
         configured = (pricing.get("models") or {}).get(model) or {}
-        official = (pricing.get("official") or {}).get(model) or {}
+        official = (pricing.get("official") or {}).get(server._official_model_id(model, pricing)) or {}
         entry = official or configured
         idle = entry.get("idle") or {}
         official_idle = official.get("idle") or {}
@@ -1324,13 +1337,15 @@ class Widget:
             self.idle_enabled = True if official_idle else bool(idle.get("enabled", False))
             self._load_idle_editor(idle)
             self._idle_enabled_loaded_for = idle_key
-        reference = server.REFERENCE_PRICES.get(model) or {}
-        if gateway:
+        reference = (pricing.get("reference") or {}).get(model) or {}
+        if gateway and provider_key == "custom":
             _, selected = server._selected_sub2api_profile(cfg.get("pricing") or {})
             effective = {
                 "base_url": selected.get("base_url") or relay.get("base_url"),
                 "api_key": selected.get("sub2api_key"),
             }
+        elif gateway:
+            effective = (cfg.get("deepseek") or {}) if provider_key == "deepseek" else {}
         else:
             effective = server.relay_config()
         base = effective.get("base_url") or ""
@@ -1361,7 +1376,8 @@ class Widget:
                 "请选择分组" if pricing.get("profile_ambiguous") else server._url_host(base)
             ) or "未命名 API",
             "refresh_sec": int(self.refresh_sec),
-            "balance_refresh_sec": server.SUB2API_TTL if gateway else int(self.balance_refresh_sec),
+            "balance_refresh_sec": (server.SUB2API_TTL if gateway and provider_key == "custom"
+                                    else int(self.balance_refresh_sec)),
         }
         return values, model
 
@@ -1369,16 +1385,21 @@ class Widget:
     def _settings_layout(values, width):
         custom = values.get("provider_key") == "custom"
         credentials = values.get("credential_provider") in ("dashscope", "ark")
-        dy = 0 if credentials else -22 if custom else -42
+        gateway_official = values.get("gateway") and not custom
+        dy = -76 if gateway_official else 0 if credentials else -22 if custom else -42
         fields = {}
         if custom:
             fields["profile_name"] = (145, 64, width - 251)
             fields["quote_usd_to_cny"] = (width - 80, 191, 62)
-        fields["relay_base"] = (18, 111, width - 36)
-        fields["relay_key"] = (18, 161, width - 96)
+        if not gateway_official:
+            fields["relay_base"] = (18, 111, width - 36)
+            fields["relay_key"] = (18, 161, width - 96)
+        elif not credentials:
+            fields["relay_key"] = (18, 125, width - 36)
         if credentials:
-            fields["access_id"] = (18, 211, 168)
-            fields["access_secret"] = (204, 211, width - 222)
+            y = 125 if gateway_official else 211
+            fields["access_id"] = (18, y, 168)
+            fields["access_secret"] = (204, y, width - 222)
         for idx, key in enumerate(("multiplier", "price_input", "price_cached", "price_output")):
             x = 18 if idx % 2 == 0 else 204
             fields[key] = (x, 274 + dy + idx // 2 * 40, width - 222)
@@ -1404,7 +1425,10 @@ class Widget:
         _, fields = self._settings_layout(values, WIDTH)
         for name, bounds in fields.items():
             entry = self._entry(name, *bounds, values.get(name, ""), secret=name in ("relay_key", "access_secret"))
-            if name == "balance_refresh_sec" and values.get("gateway"):
+            if values.get("gateway") and (
+                name == "balance_refresh_sec" if values.get("provider_key") == "custom" else
+                name == "multiplier" or name.startswith(("price_", "idle_"))
+            ):
                 entry.configure(state="readonly", readonlybackground=self._colors[PANEL_2])
 
     def _draw_settings(self, d, w, h):
@@ -1418,20 +1442,26 @@ class Widget:
         if is_custom:
             self._text(d, 62, 79, "分组名称", 7.5, DIM)
         else:
-            self._text(d, 62, 79, self._fit_text(server.model_display_name(model), w - 158, 8),
+            tracked = ((self.snapshot or {}).get("usage") or {}).get("tracked_thread")
+            model_text = ("跟踪 · " if tracked else "最近 · ") + server.model_display_name(model)
+            self._text(d, 62, 79, self._fit_text(model_text, w - 158, 8),
                        8, DIM)
         if self._hover_hit == "profile_new":
             self._rrect(d, w - 88, 65, w - 18, 91, CONTROL_RADIUS, fill=PANEL_2)
         self._text(d, w - 53, 78, "+ 新建", 7.5, CORAL, bold=True, anchor="mm")
         self._hit(w - 88, 65, w - 18, 91, "profile_new")
         self._text(d, 18, 102, "数据源", 8, TEXT, bold=True)
-        self._text(d, 62, 103, "供应商 API 地址" if values.get("gateway") else "API 地址", 7.5, DIM)
-        self._text(d, 18, 155, "API Key", 7.5, DIM)
-        self._draw_key_actions(d, w)
+        if "relay_base" in fields:
+            self._text(d, 62, 103, "供应商 API 地址" if values.get("gateway") else "API 地址", 7.5, DIM)
+            self._text(d, 18, 155, "API Key", 7.5, DIM)
+            self._draw_key_actions(d, w)
+        elif "relay_key" in fields:
+            self._text(d, 18, 119, "DeepSeek 官方 API Key", 7.5, DIM)
         if show_credentials:
             label = "阿里云" if credential_provider == "dashscope" else "火山"
-            self._text(d, 18, 205, "%s AK（查余额用）" % label, 7.5, DIM)
-            self._text(d, 204, 205, "%s SK（查余额用）" % label, 7.5, DIM)
+            y = fields["access_id"][1] - 6
+            self._text(d, 18, y, "%s AK（查余额用）" % label, 7.5, DIM)
+            self._text(d, 204, y, "%s SK（查余额用）" % label, 7.5, DIM)
         if is_custom:
             self._text(d, 18, 204, self._fit_text("当前模型 · " + (model or "尚未识别"),
                                                w - 178, 9), 9, TEXT)
@@ -1459,11 +1489,11 @@ class Widget:
                            ("idle_input", "输入"), ("idle_cached", "缓存"), ("idle_output", "输出"),
                            ("refresh_sec", "用量刷新 (秒)"), ("balance_refresh_sec", "余额刷新 (秒)")):
             x, y, _ = fields[key]
-            if key == "multiplier" and values.get("gateway"):
+            if key == "multiplier" and values.get("gateway") and is_custom:
                 rate = values.get("auto_multiplier")
                 label = "手填倍率（备用）" if rate is None else "自动 ×%g · 手填备用" % rate
                 label = self._fit_text(label, fields[key][2], 7)
-            elif key == "balance_refresh_sec" and values.get("gateway"):
+            elif key == "balance_refresh_sec" and values.get("gateway") and is_custom:
                 label = "余额缓存 (秒)"
             self._text(d, x, y - 7, label, 7, DIM)
         for key, bounds in fields.items():
@@ -1499,18 +1529,21 @@ class Widget:
         if idle_note:
             self._text(d, 62, 370 + dy, self._fit_text(idle_note, 228, 7),
                        7, GOLD if values.get("official_idle") else DIM)
-        self._draw_mini_switch(d, 300, 370 + dy, "启用", self.idle_enabled, "idle_toggle")
+        gateway_official = values.get("gateway") and not is_custom
+        if not gateway_official:
+            self._draw_mini_switch(d, 300, 370 + dy, "启用", self.idle_enabled, "idle_toggle")
         self._rrect(d, 18, 384 + dy, w - 18, 419 + dy, CONTROL_RADIUS,
                     fill=PANEL_2, outline=BORDER, width=0.6)
         idle_summary = self._idle_summary()
         if idle_summary == "尚未设置时段" and values.get("official") \
                 and not values.get("official_idle"):
-            idle_summary = "官网无闲时价 · 可手动设置"
+            idle_summary = "官网无闲时价" if gateway_official else "官网无闲时价 · 可手动设置"
         self._text(d, 30, 395 + dy, self._fit_text(idle_summary, w - 104, 8),
                    8, MUTED)
-        self._text(d, w - 30, 395 + dy, "编辑", 8, CORAL, bold=True, anchor="rm")
-        self._text(d, 30, 410 + dy, "可添加多段并设置周末全天", 7, DIM)
-        self._hit(18, 384 + dy, w - 18, 419 + dy, "idle_edit")
+        if not gateway_official:
+            self._text(d, w - 30, 395 + dy, "编辑", 8, CORAL, bold=True, anchor="rm")
+            self._text(d, 30, 410 + dy, "可添加多段并设置周末全天", 7, DIM)
+            self._hit(18, 384 + dy, w - 18, 419 + dy, "idle_edit")
 
         self._text(d, 18, 471 + dy, "刷新与交互", 8, CORAL, bold=True)
         self._draw_switch_row(d, 18, 535 + dy, "跟随 ChatGPT 窗口", self.follow, "follow")
@@ -1644,8 +1677,8 @@ class Widget:
         cfg = read_config()
         pricing = cfg.get("pricing") or {}
         profiles = pricing.get("profiles") or {}
-        options = [] if gateway else [
-            ("", "自动识别"),
+        options = [] if gateway else [("", "自动识别")]
+        options += [
             ("dashscope", "阿里云百炼"),
             ("deepseek", "DeepSeek"),
             ("ark", "火山方舟"),
@@ -2287,6 +2320,7 @@ class Widget:
         pricing["profiles"] = profiles
         if gateway:
             pricing["sub2api_profile"] = profile_key
+            pricing.pop("gateway_provider", None)
         else:
             active_base = server._active_base_url(cfg)
             api_key = self._entry_value("relay_key") or server._active_api_key(cfg)
@@ -2325,6 +2359,22 @@ class Widget:
                 self.root.after(1800, self._clear_settings_status)
         elif hit.startswith(("tab:", "card:")):
             self.set_view(hit.split(":", 1)[1])
+        elif hit.startswith("track_thread:"):
+            thread_id = hit.split(":", 1)[1]
+            try:
+                cfg = read_config(strict=True)
+                ui = dict(cfg.get("ui") or {})
+                if thread_id:
+                    ui["tracked_thread"] = thread_id
+                else:
+                    ui.pop("tracked_thread", None)
+                cfg["ui"] = ui
+                write_config(cfg)
+            except (OSError, ValueError):
+                messagebox.showerror("Token Lens", "无法保存跟踪对话设置。", parent=self.root)
+                return
+            self.config, self.ui = cfg, ui
+            self.refresh()
         elif hit == "follow":
             self.follow = not self.follow
             self.follow_var.set(self.follow)
@@ -2380,9 +2430,8 @@ class Widget:
             base = server._active_base_url(cfg)
             exact = server.pricing_catalog.detect(base)
             hint = exact or server.pricing_catalog.detect_hint(base)
-            label = (server.pricing_catalog.PROVIDERS.get(
-                pricing.get("provider") or "") or {}).get("label") or ""
-            if hint and (exact or not pricing.get("provider")):
+            label = (values.get("provider") or {}).get("label") or ""
+            if not values.get("gateway") and hint and (exact or not pricing.get("provider")):
                 pricing["provider"] = hint
                 pricing["provider_base"] = base
                 cfg["pricing"] = pricing
@@ -2481,6 +2530,7 @@ class Widget:
                 base = profile.get("base_url") or profile_key
                 if server._is_codex_gateway():
                     pricing["sub2api_profile"] = profile_key
+                    pricing.pop("gateway_provider", None)
                 else:
                     api_key = server._active_api_key(cfg) if server._url_host(base) == server._url_host(
                         server._active_base_url(cfg)
@@ -2488,8 +2538,13 @@ class Widget:
                     server._bind_pricing_profile(pricing, profile_key, base, api_key)
                 key = "custom"
             elif key:
-                pricing["provider"] = key
-                pricing["provider_base"] = server._active_base_url(cfg)
+                if server._is_codex_gateway():
+                    if not server._gateway_provider({"gateway_provider": key}):
+                        return
+                    pricing["gateway_provider"] = key
+                else:
+                    pricing["provider"] = key
+                    pricing["provider_base"] = server._active_base_url(cfg)
             else:
                 pricing.pop("provider", None)
                 pricing.pop("provider_base", None)
@@ -2730,9 +2785,16 @@ class Widget:
             return
         if data is not None:
             if data.get("usage"):
+                cfg = read_config()
+                tracked = data["usage"].get("tracked_thread")
+                ui = cfg.get("ui")
+                requested = ui.get("tracked_thread") if isinstance(ui, dict) else ""
+                if tracked is not None and tracked != (requested if isinstance(requested, str) else ""):
+                    self.refresh()
+                    return
                 model = (data["usage"].get("current") or {}).get("model") or ""
                 data["usage"]["pricing"] = server._pricing_summary(
-                    server._price_config(read_config()), model, datetime.now().astimezone()
+                    server._price_config(cfg), model, datetime.now().astimezone()
                 )
             self.snapshot = data
             self.last_data = data
@@ -2785,17 +2847,19 @@ class Widget:
     def save_settings(self):
         cfg = read_config()
         values, model = self._settings_values()
+        provider = values.get("provider_key")
         gateway = server._is_codex_gateway()
+        gateway_custom = gateway and provider == "custom"
         base, key = self._entry_value("relay_base"), self._entry_value("relay_key")
-        if gateway:
+        if gateway_custom:
             if not server._sub2api_origin(base):
                 self._settings_status = "请填写有效的 HTTPS 供应商地址"
                 self._settings_status_color = BAD
                 self._render()
                 return
-            config_path = Path(CONFIG_PATH).resolve()
-            if key and any((parent / ".git").exists() for parent in config_path.parents):
-                self._settings_status = "查询 Key 只能保存在仓库外的本机配置"
+        if gateway and (key or self._entry_value("access_id") or self._entry_value("access_secret")):
+            if any((parent / ".git").exists() for parent in Path(CONFIG_PATH).resolve().parents):
+                self._settings_status = "查询凭据只能保存在仓库外的本机配置"
                 self._settings_status_color = BAD
                 self._render()
                 return
@@ -2805,7 +2869,7 @@ class Widget:
             cfg["relay"] = relay
         pricing = dict(cfg.get("pricing") or {})
         profile_key = ""
-        if gateway:
+        if gateway_custom:
             profile_key = values.get("profile_key") or server.uuid.uuid4().hex
             profiles = dict(pricing.get("profiles") or {})
             profile = dict(profiles.get(profile_key) or {})
@@ -2818,7 +2882,9 @@ class Widget:
             profiles[profile_key] = profile
             pricing.update(profiles=profiles, sub2api_profile=profile_key)
             cfg["pricing"] = pricing
-        elif values.get("provider_key") == "custom" and relay["base_url"]:
+        elif gateway and provider == "deepseek" and "relay_key" in self._entries:
+            cfg["deepseek"] = dict(cfg.get("deepseek") or {}, api_key=key)
+        elif not gateway and provider == "custom" and relay["base_url"]:
             profile_key = values.get("profile_key") or server._pricing_profile_key(
                 pricing, relay["base_url"], relay["api_key"]
             )
@@ -2841,7 +2907,7 @@ class Widget:
                 "access_key_id": self._entry_value("access_id"),
                 "access_key_secret": self._entry_value("access_secret"),
             }
-            if (cfg.get("pricing") or {}).get("provider") == "ark":
+            if provider == "ark":
                 cfg["volcengine"] = credentials
             else:
                 cfg["aliyun"] = credentials
@@ -2882,7 +2948,7 @@ class Widget:
             else:
                 idle_input = idle_cached = idle_output = None
             refresh_sec = max(1, int(float(self._entry_value("refresh_sec", "2") or 2)))
-            if not gateway:
+            if not gateway_custom:
                 balance_refresh_sec = max(
                     3, int(float(self._entry_value("balance_refresh_sec", "8") or 8))
                 )
@@ -2909,7 +2975,7 @@ class Widget:
                 profile.pop("quote_usd_to_cny", None)
         models = dict(profile.get("models") or {}) if profile_key else dict(pricing.get("models") or {})
         has_idle = bool(idle_windows or idle_weekend or any(idle_prices))
-        if model and (any(self._entry_value(key) for key in
+        if (not gateway or gateway_custom) and model and (any(self._entry_value(key) for key in
                          ("price_input", "price_cached", "price_output")) or has_idle):
             configured = dict(models.get(model) or {})
             configured.update({
@@ -2938,13 +3004,13 @@ class Widget:
             cfg["pricing"]["profiles"] = profiles
             if not gateway:
                 cfg["pricing"]["profile"] = profile_key
-        else:
+        elif not gateway:
             cfg["pricing"].update(multiplier=multiplier, models=models)
         ui = dict(cfg.get("ui") or {})
         ui["follow"] = self.follow
         ui["texture"] = self.texture
         ui["refresh_sec"] = refresh_sec
-        if not gateway:
+        if not gateway_custom:
             ui["balance_refresh_sec"] = balance_refresh_sec
         ui["compact"] = self.compact
         ui["view"] = self.view
@@ -3078,7 +3144,7 @@ class Widget:
         self._render()
 
         def run():
-            if gateway:
+            if gateway and not server._gateway_provider(read_config().get("pricing") or {}):
                 rate, balance = server._sub2api_billing(
                     read_config(), {"base_url": base, "sub2api_key": key}, fetch=True
                 )
@@ -3096,8 +3162,12 @@ class Widget:
             except Exception:  # noqa: BLE001
                 total = None
             if total is not None:
-                message = "账单接口正常：" + server.format_money(total, self._balance(data)["currency"])
+                account = data.get("relay") or ({} if data.get("coupons") else data.get("aliyun")) or {}
+                message = "账单接口正常：" + server.format_money(total, account.get("currency") or "CNY")
                 color = MINT
+            elif gateway:
+                message = "未查到余额，请保存官方凭据后重试"
+                color = BAD
             elif base:
                 root = base[:-3] if base.endswith("/v1") else base
                 origin = "/".join(root.split("/")[:3])

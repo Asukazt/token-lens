@@ -1,6 +1,6 @@
 {
   "name": "api-balance",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Token Lens：在 Codex 窗口内查看余额、逐对话 token 用量、估算费用和模型参考价。",
   "author": {
     "name": "local"

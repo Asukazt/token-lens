@@ -120,6 +120,49 @@ class Sub2APITests(unittest.TestCase):
         self.assertNotIn("relay", server.report_balance()[1])
         self.assertEqual(self.requests, [])
 
+    def test_official_provider_uses_its_catalog_without_custom_group_rates(self):
+        for provider in ("deepseek", "dashscope", "ark"):
+            with self.subTest(provider=provider):
+                self.config["pricing"]["gateway_provider"] = provider
+                catalog = {"models": {provider + ":" + MODEL: {"input": 3, "cached": 1, "output": 6}}}
+                with patch.object(server.pricing_catalog, "load", return_value=catalog):
+                    price = self.pricing()
+                self.assertEqual(price["provider"], provider)
+                self.assertEqual(price["profile_key"], "")
+                self.assertIsNone(price["auto_multiplier"])
+                self.assertEqual(server._estimate_cost({"input_tokens": 1_000_000}, MODEL, price)[0], 3)
+        self.assertEqual(self.requests, [])
+
+    def test_deepseek_official_balance_uses_only_its_own_key(self):
+        self.config["pricing"]["gateway_provider"] = "deepseek"
+        with patch.dict(server.os.environ, {"DEEPSEEK_API_KEY": ""}), patch.object(
+            server, "http_json", return_value=(200, {"balance_infos": [
+                {"currency": "CNY", "total_balance": "12", "granted_balance": "0", "topped_up_balance": "12"},
+            ]}, ""),
+        ) as query:
+            self.assertNotIn("relay", server.report_balance()[1])
+            query.assert_not_called()
+            self.config["deepseek"] = {"api_key": "test-deepseek"}
+            self.assertEqual(server.report_balance()[1]["relay"]["remaining"], 12)
+            self.assertEqual(query.call_args.args[0], "https://api.deepseek.com/user/balance")
+            self.assertEqual(query.call_args.args[1]["Authorization"], "Bearer test-deepseek")
+        self.assertEqual(self.requests, [])
+
+    def test_cloud_balance_switch_does_not_reuse_another_platform_result(self):
+        self.config["pricing"]["gateway_provider"] = "dashscope"
+        with patch.object(server, "_BALANCE_CACHE", {"at": 0, "text": "", "data": None}), \
+                patch.object(server, "aliyun_config", return_value={"access_key_id": "ali-test"}), \
+                patch.object(server, "volcengine_config", return_value={"access_key_id": "ark-test"}), \
+                patch.object(server, "aliyun_balance", return_value={"cash": 5, "available": 5, "currency": "CNY"}), \
+                patch.object(server, "aliyun_coupons", return_value=[]), \
+                patch.object(server, "volcengine_balance", return_value={"remaining": 2, "cash": 2, "currency": "CNY"}):
+            self.assertEqual(server.cached_balance()[1]["aliyun"]["available"], 5)
+            self.config["pricing"]["gateway_provider"] = "ark"
+            data = server.cached_balance()[1]
+            self.assertEqual(data["relay"]["remaining"], 2)
+            self.assertNotIn("aliyun", data)
+        self.assertEqual(self.requests, [])
+
     def test_redirect_does_not_forward_key_and_balance_can_still_be_read(self):
         self.redirect = True
         self.assertEqual(self.pricing()["multiplier"], 0.8)

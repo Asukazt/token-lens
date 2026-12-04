@@ -10,9 +10,17 @@
 
 <img src="logo.png" width="88" align="right" alt="Token Lens">
 
-Token Lens 是 Windows 上的 Codex 用量悬浮窗（`api-balance@local`）。在对话旁查看余额、各会话的 token 用量和估算费用，也可以按模型名联网查参考价，或为不同中转分组单独设置单价与倍率。
+Token Lens 是 Windows 上的 Codex 用量悬浮窗（`api-balance@local`）。在对话旁查看余额、各会话的 token 用量和估算费用，也可以按模型名联网查参考价，或为不同中转分组单独设置单价与倍率。支持跟踪指定对话、按模型供应商选择官方价表，并通过会话费用主卡片快速查看当前消耗。
 
-## 本次更新（2026-12-02 · v2.3.0）
+## 本次更新（2026-12-04 · v2.3.1）
+
+- **跟踪指定对话**：在对话页固定某个会话，总览、模型和设置跟随该会话；可随时恢复最近活动。
+- **聚合模式选择官方供应商**：Codex++ 聚合模式可选择 DeepSeek、阿里云百炼或火山方舟，分别使用官方价格与对应凭据；自定义中转分组继续使用 Sub2API 倍率与余额。
+- **总览层级调整**：突出本对话费用，压缩余额展示，并更新七日图表及下方模型、轮次信息的布局。
+- **火山方舟价格入口更新**：同步到控制台的模型价格文档地址。
+- **保留分组估费边界**：官方供应商按官方价格计算，不沿用自定义中转分组倍率；缺少凭据时明确提示配置方式。
+
+## 历史更新（2026-12-02 · v2.3.0）
 
 - **模糊查价**：`Claude-Haiku-5-5`、`Claude Haiku 5.5` 等不同写法可以查到同一个模型，继续支持 `6.2sol` 这类简称。型号或变体无法唯一确认时只显示候选，不填价格。
 - **参考价可编辑**：不套公共汇率。未设置分组结算比例时只显示原币报价；设置了才带入对应单价，仍可手改，保存后生效。目录没给缓存价时保留原值。
@@ -83,7 +91,7 @@ cd token-lens
 
 也可使用仓库的 **Code → Download ZIP**，或直接下载 **Releases** 页的发布包，解压后进入项目根目录：
 
-- 发布包：[v2.3.0 · Token Lens 2.3.0](https://github.com/Asukazt/token-lens/releases/tag/v2.3.0)（`token-lens-2.3.0.zip`）
+- 发布包：[v2.3.1 · Token Lens 2.3.1](https://github.com/Asukazt/token-lens/releases/tag/v2.3.1)（`token-lens-2.3.1.zip`）
 - 全部版本：[Releases](https://github.com/Asukazt/token-lens/releases)
 
 ## 安装
@@ -112,6 +120,7 @@ cd token-lens
 - 在对话中询问余额、用量，或打开／关闭悬浮窗。
 - 如果悬浮窗没有出现，先还原 Codex 窗口，再从 Windows 资源管理器双击 `plugins\api-balance\widget.cmd`。它可以接替找不到 Codex 窗口的旧实例。启动器优先使用 `API_BALANCE_DATA_DIR`，否则在 `%USERPROFILE%\.codex\token-lens\config.json` 存在时使用该目录。
 - 悬浮窗包含总览、对话、用量和设置四个页签。
+- 悬浮窗默认显示最近有活动的对话，不一定是 Codex 窗口当前打开的标签。可在「对话」页点击一段对话的「跟踪」，让总览和设置使用它的模型；点「恢复最近活动」取消。
 - 点击标题栏的太阳／月亮图标，或在悬浮窗右键菜单切换日间／夜间主题。主题会在重启后保留。
 - 点击总览的费用卡片可打开对话或用量页。鼠标悬停在七日图的柱上可查看当天的 token 数和轮次。
 - 在设置中填写自己的 API 地址和密钥，按需配置阿里云或火山引擎账单权限。
@@ -122,6 +131,8 @@ cd token-lens
 默认会从本机 `~/.codex/config.toml` 读取中转接口配置，并读取本机 Codex 会话日志统计 token。若希望关闭配置继承，可设置 `relay.inherit` 为 `false`，同时清空 `relay.base_url` 和 `relay.api_key`。
 
 **Codex++ 聚合模式**：在悬浮窗「设置 → 切换」选中或新建当前分组，填入供应商的 HTTPS API 地址和该分组的 Key，再保存。同一个站点有多个分组时，每组各保存自己的 Key；Codex++ 换组后，在 Token Lens 也切换一次。两者不会自动同步。
+
+直连官方服务时，也可以在聚合模式的「切换」中选 DeepSeek、阿里云百炼或火山方舟，使用对应的官方价表。查余额要用 DeepSeek 官方 API Key，或阿里云／火山的账单 AccessKey 和 SecretKey；第三方中转仍应选自定义分组。
 
 Token Lens 用该 Key 查询 Sub2API 的实际计费倍率及余额或剩余额度，结果只在内存缓存约 60 秒。取不到倍率时使用手填值，已有的历史估费不会因换组重算。默认请求同站的 `/v1/sub2api/billing` 和 `/v1/usage`；站点使用不同路径时，可在本机 `~/.codex/token-lens/config.json` 的 `sub2api` 中设置 `billing_path` 和 `usage_path`。
 

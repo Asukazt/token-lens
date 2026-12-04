@@ -43,6 +43,55 @@ class ProfilePricingTests(unittest.TestCase):
         self.provider_patch.start()
         self.addCleanup(self.provider_patch.stop)
 
+    def test_bailian_prefix_uses_exact_catalog_model_for_estimate_and_snapshot(self):
+        cfg = configuration()
+        cfg["pricing"]["gateway_provider"] = "dashscope"
+        model_id = "deepseek-v4.1-flash-1017"
+        quote = {"input": 2, "cached": 0.2, "output": 8, "provider": "dashscope", "note": "estimated"}
+        catalog = {"models": {"dashscope:" + model_id: quote}}
+        when = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
+        with patch.object(server, "_is_codex_gateway", return_value=True), \
+                patch.object(server.pricing_catalog, "load", return_value=catalog), \
+                patch.object(server.pricing_catalog, "resolve_async") as resolve:
+            pricing = server._price_config(cfg)
+            for prefix in ("阿里云/", "阿里云百炼/", "aliyun/", "DashScope/", "阿里云："):
+                with self.subTest(prefix=prefix):
+                    model = prefix + model_id
+                    self.assertEqual(server._estimate_cost({"input_tokens": 1_000_000}, model, pricing)[0], 2)
+                    self.assertEqual(server._pricing_summary(pricing, model, when)["current_entry"], quote)
+                    turn = {"at": when.isoformat()}
+                    self.assertTrue(server._turn_pricing_snapshot(turn, model, pricing))
+                    self.assertEqual(server._estimate_cost(
+                        {"input_tokens": 1_000_000}, model, turn["pricing_snapshot"]
+                    )[0], 2)
+            for model in ("其他平台/" + model_id, "阿里云/" + model_id + "-fast", "阿里云/relay/" + model_id):
+                self.assertEqual(server._price_for(model, pricing), (None, "missing"))
+            self.assertTrue(resolve.called)
+            self.assertTrue(all(call.args == (model_id, 2) for call in resolve.call_args_list))
+
+    def test_provider_prefixes_do_not_cross_price_catalogs(self):
+        model_id = "deepseek-v4.1-flash-1017"
+        providers = (
+            ("dashscope", "阿里云", model_id, 2),
+            ("deepseek", "DeepSeek", "deepseek-flash", 3),
+            ("ark", "火山引擎", "deepseek-v4-1-flash", 4),
+        )
+        catalog = {"models": {provider + ":" + official_id: {"input": price, "cached": 0.1, "output": 8}
+                              for provider, _, official_id, price in providers}}
+        cfg = configuration()
+        with patch.object(server, "_is_codex_gateway", return_value=True), \
+                patch.object(server.pricing_catalog, "load", return_value=catalog):
+            for provider, prefix, _, amount in providers:
+                with self.subTest(provider=provider):
+                    cfg["pricing"]["gateway_provider"] = provider
+                    pricing = server._price_config(cfg)
+                    self.assertEqual(server._price_for(prefix + "/" + model_id, pricing),
+                                     ({"input": amount, "cached": 0.1, "output": 8}, "official"))
+                    for other, wrong_prefix, _, _ in providers:
+                        if other != provider:
+                            self.assertEqual(server._price_for(wrong_prefix + "/" + model_id, pricing),
+                                             (None, "missing"))
+
     def test_same_url_profiles_resolve_by_id_and_never_use_other_models(self):
         cfg = configuration()
         for selected, expected in (("standard", 1), ("discount", 0.5)):
@@ -186,6 +235,22 @@ class ProfileSettingsTests(unittest.TestCase):
         self.app._rrect, self.app._text, self.app._line = Mock(), Mock(), Mock()
         self.app._fit_text = lambda text, *args, **kwargs: text
 
+    def test_bailian_sync_recognizes_prefixed_model_in_settings(self):
+        cfg = configuration()
+        cfg["pricing"]["gateway_provider"] = "dashscope"
+        widget.write_config(cfg)
+        model_id = "deepseek-v4.1-flash-1017"
+        self.app.refresh_sec, self.app.balance_refresh_sec = 2, 8
+        self.app._usage_parts = lambda: (None, None, None, "阿里云/" + model_id, None)
+        price = {"input": 2, "cached": 0.2, "output": 8}
+        with patch.object(server, "_is_codex_gateway", return_value=True), \
+                patch.object(server.pricing_catalog, "load", return_value={
+                    "models": {"dashscope:" + model_id: price},
+                }), patch.object(server.pricing_catalog, "sync_state", return_value={"busy": False}):
+            self.app._watch_price_sync()
+            self.assertEqual(self.app._settings_status, "官方价已更新")
+            self.assertEqual(self.app._settings_values()[0]["price_input"], 2)
+
     def settings_inputs(self, **overrides):
         inputs = {
             "relay_base": BASE, "relay_key": "test-key", "profile_name": "Discount",
@@ -260,6 +325,36 @@ class ProfileSettingsTests(unittest.TestCase):
             self.assertNotIn("relay", self.app.snapshot)
             self.assertEqual(widget.read_config()["pricing"]["sub2api_profile"], "discount")
             self.app.refresh.assert_called_once()
+
+    def test_aggregate_menu_switches_between_builtin_and_custom_without_overwriting_direct_mode(self):
+        original = widget.read_config()
+        gateway = {"base_url": "http://localhost:57321/gw/codex/v1"}
+        with patch.object(server, "_codex_provider", return_value=gateway):
+            self.app._draw_provider_menu(None, widget.WIDTH, widget.HEIGHT)
+            actions = {hit[-1] for hit in self.app._hits}
+            self.assertTrue({"provider_pick:" + p for p in ("deepseek", "dashscope", "ark")} <= actions)
+            self.app._invoke("provider_pick:custom:discount")
+            self.app._invoke("provider_pick:ark")
+            saved = widget.read_config()
+            self.assertEqual(server._price_config(saved)["provider"], "ark")
+            self.assertEqual(saved["pricing"]["provider"], original["pricing"]["provider"])
+            self.assertEqual(saved["pricing"]["profiles"], original["pricing"]["profiles"])
+            self.app._invoke("provider_pick:custom:discount")
+            self.assertEqual(server._price_config(widget.read_config())["profile_key"], "discount")
+
+    def test_aggregate_official_key_is_saved_separately(self):
+        original = widget.read_config()
+        self.settings_inputs(relay_base="", relay_key="official-test")
+        self.app._settings_values = lambda: ({"provider_key": "deepseek"}, MODEL)
+        cfg = widget.read_config()
+        cfg["pricing"]["gateway_provider"] = "deepseek"
+        widget.write_config(cfg)
+        with patch.object(server, "_is_codex_gateway", return_value=True):
+            self.app.save_settings()
+        saved = widget.read_config()
+        self.assertEqual(saved.get("deepseek"), {"api_key": "official-test"})
+        self.assertEqual(saved["relay"], original["relay"])
+        self.assertEqual(saved["pricing"], cfg["pricing"])
 
     def test_idle_settings_are_independent_for_each_group(self):
         original = widget.read_config()

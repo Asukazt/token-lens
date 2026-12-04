@@ -555,8 +555,8 @@ def parse_deepseek_balance(payload):
     }
 
 
-def deepseek_balance():
-    cfg = relay_config()
+def deepseek_balance(key=None):
+    cfg = relay_config() if key is None else ({"api_key": key} if key else {})
     if not cfg:
         raise BalanceError("NoKey", "未找到 DeepSeek API Key")
     status, payload, body = http_json(
@@ -1033,13 +1033,18 @@ def _days_left(text):
     return (parsed - datetime.now(timezone.utc)).days
 
 
-def report_balance():
+def report_balance(config=None):
     """Aggregate every configured source into one readable answer."""
     lines, data, errors = [], {}, []
     configured = False
 
-    config = _read_json(CONFIG_PATH)
-    if _is_codex_gateway():
+    if config is None:
+        config = _read_json(CONFIG_PATH)
+    gateway = _is_codex_gateway()
+    official = _gateway_provider(config.get("pricing") or {}) if gateway else ""
+    if gateway:
+        data["gateway"] = True
+    if gateway and not official:
         _, profile = _selected_sub2api_profile(config.get("pricing") or {})
         _, balance = _sub2api_billing(config, profile, fetch=True)
         data["sub2api"] = True
@@ -1054,13 +1059,14 @@ def report_balance():
         data["errors"] = [message]
         return message, data
 
-    detected = pricing_catalog.detect(_active_base_url(config))
-    _price_config(config)
+    detected = official or pricing_catalog.detect(_active_base_url(config))
+    if not gateway:
+        _price_config(config)
 
     if detected == "deepseek":
         configured = True
         try:
-            relay = deepseek_balance()
+            relay = deepseek_balance(_gateway_deepseek_key(config)) if gateway else deepseek_balance()
             data["relay"] = relay
             lines.append("【DeepSeek 官方】")
             lines.append("- 剩余额度：%s" % format_money(relay["remaining"], relay["currency"]))
@@ -1086,7 +1092,7 @@ def report_balance():
             except BalanceError as exc:
                 errors.append("火山方舟：%s" % exc.message)
     else:
-        cfg = relay_config()
+        cfg = {} if gateway else relay_config()
         if cfg:
             configured = True
             try:
@@ -1138,8 +1144,10 @@ def report_balance():
                     )
             except BalanceError as exc:
                 errors.append("代金券：%s" % exc.message)
+        elif gateway and detected == "dashscope":
+            errors.append("阿里云百炼：请在设置里填写阿里云 AccessKey / SecretKey。")
 
-    if not configured:
+    if not configured and not errors:
         lines.append("没有配置任何数据源。")
     if errors:
         lines.append("")
@@ -1219,6 +1227,16 @@ def _selected_sub2api_profile(pricing):
     return (key, profile) if isinstance(profile, dict) else ("", {})
 
 
+def _gateway_provider(pricing):
+    selected = pricing.get("gateway_provider")
+    return selected if selected in ("deepseek", "dashscope", "ark") else ""
+
+
+def _gateway_deepseek_key(config):
+    key = os.environ.get("DEEPSEEK_API_KEY") or (config.get("deepseek") or {}).get("api_key")
+    return key if isinstance(key, str) and re.fullmatch(r"[!-~]+", key) else ""
+
+
 def _url_host(url):
     return (url or "").split("//")[-1].split("/")[0].split(":")[0].lower()
 
@@ -1287,7 +1305,9 @@ def _price_config(config=None, *, fetch_sub2api=False):
     config = config if not from_disk else _read_json(CONFIG_PATH)
     pricing = dict(config.get("pricing") or {})
     gateway = _is_codex_gateway()
-    selected_profile, gateway_profile = _selected_sub2api_profile(pricing) if gateway else ("", {})
+    gateway_official = _gateway_provider(pricing) if gateway else ""
+    gateway_custom = gateway and not gateway_official
+    selected_profile, gateway_profile = _selected_sub2api_profile(pricing) if gateway_custom else ("", {})
     active_base = (gateway_profile.get("base_url") or "") if gateway else _active_base_url(config)
     candidates = _pricing_profiles(pricing, active_base)
     catalog = pricing_catalog.load()
@@ -1309,7 +1329,7 @@ def _price_config(config=None, *, fetch_sub2api=False):
     selected = str(pricing.get("provider") or "").strip()
     if selected not in pricing_catalog.PROVIDERS:
         selected = ""
-    provider = "custom" if gateway else (
+    provider = (gateway_official or "custom") if gateway else (
         selected
         or pricing_catalog.detect(_active_base_url(config))
         or pricing_catalog.detect_hint(_active_base_url(config))
@@ -1321,7 +1341,7 @@ def _price_config(config=None, *, fetch_sub2api=False):
         if provider == "custom" else ""
     )
     profile = gateway_profile if gateway else candidates.get(profile_key) or {}
-    ambiguous = (not profile_key if gateway else
+    ambiguous = (not profile_key if gateway_custom else
                  provider == "custom" and len(candidates) > 1 and not profile_key)
     # 官方平台按官网价，不复用中转站的分组倍率。
     default_multiplier = (
@@ -1331,7 +1351,7 @@ def _price_config(config=None, *, fetch_sub2api=False):
     multiplier = _num(profile.get("multiplier"), default_multiplier)
     if multiplier is None or not math.isfinite(multiplier) or multiplier < 0:
         multiplier = 1.0
-    automatic, _ = _sub2api_billing(config, profile, fetch=fetch_sub2api) if gateway else (None, None)
+    automatic, _ = _sub2api_billing(config, profile, fetch=fetch_sub2api) if gateway_custom else (None, None)
     meta = dict(pricing_catalog.PROVIDERS.get(provider) or {})
     if profile_key:
         models = dict(profile.get("models") or {})
@@ -1349,7 +1369,7 @@ def _price_config(config=None, *, fetch_sub2api=False):
         "profile_key": profile_key,
         "profile_name": profile.get("name") or profile_key,
         "profile_ambiguous": ambiguous,
-        "reference": {} if ambiguous else REFERENCE_PRICES,
+        "reference": {} if ambiguous or gateway_official else REFERENCE_PRICES,
         "multiplier": multiplier if automatic is None else automatic,
         "manual_multiplier": multiplier,
         "auto_multiplier": automatic,
@@ -1475,14 +1495,34 @@ def _tier(entry, tokens):
     return resolved
 
 
+_OFFICIAL_MODEL_PREFIXES = {
+    "dashscope": {"阿里云", "阿里云百炼", "百炼", "aliyun", "dashscope", "bailian"},
+    "deepseek": {"deepseek", "深度求索"},
+    "ark": {"火山引擎", "火山方舟", "火山", "volcengine", "ark"},
+}
+
+
+def _official_model_id(model, price_config):
+    official = price_config.get("official") or {}
+    prefixes = _OFFICIAL_MODEL_PREFIXES.get(price_config.get("provider"))
+    if prefixes and model not in official:
+        parts = re.split(r"[/／:：]", model or "", maxsplit=1)
+        if len(parts) == 2:
+            prefix, model_id = (part.strip() for part in parts)
+            if prefix.casefold() in prefixes and model_id in official:
+                return model_id
+    return model
+
+
 def _price_for(model, price_config, at=None, tokens=None):
-    configured = (price_config.get("official") or {}).get(model) or {}
+    official_id = _official_model_id(model, price_config)
+    configured = (price_config.get("official") or {}).get(official_id) or {}
     source = "official"
     if not configured:
         configured = (price_config.get("models") or {}).get(model) or {}
         source = "configured"
-    if configured.get("provider") == "dashscope" and configured.get("note"):
-        pricing_catalog.resolve_async(model, configured.get("input") or 0)
+    if source == "official" and configured.get("provider") == "dashscope" and configured.get("note"):
+        pricing_catalog.resolve_async(official_id, configured.get("input") or 0)
     if configured.get("tiers"):
         configured = _tier(configured, tokens)
     values = {}
@@ -1629,10 +1669,13 @@ def _turn_pricing_snapshot(turn, model, price_config):
     prices, _source = _price_for(model, price_config, _parse_time(turn.get("at")))
     if not prices:
         return False
+    official_id = _official_model_id(model, price_config)
     turn["pricing_snapshot"] = copy.deepcopy({
         "multiplier": price_config["multiplier"],
         "models": {model: price_config["models"][model]} if model in price_config["models"] else {},
-        "official": {model: price_config["official"][model]} if model in price_config["official"] else {},
+        "official": {official_id: price_config["official"][official_id]}
+                    if official_id in price_config["official"] else {},
+        "provider": price_config.get("provider") or "",
         "reference": {model: price_config.get("reference", REFERENCE_PRICES).get(model)}
                      if model in price_config.get("reference", REFERENCE_PRICES) else {},
         "profile_key": price_config.get("profile_key") or "",
@@ -1719,7 +1762,8 @@ def _apply_model_change(thread, entry):
 
 
 def _pricing_summary(price_config, model, at):
-    entry = (price_config["official"].get(model) or price_config["models"].get(model) or {})
+    official_id = _official_model_id(model, price_config)
+    entry = (price_config["official"].get(official_id) or price_config["models"].get(model) or {})
     return {
         "profile_id": price_config.get("profile_key") or "",
         "profile_name": price_config.get("profile_name") or "",
@@ -1735,7 +1779,7 @@ def _pricing_summary(price_config, model, at):
     }
 
 
-def usage_report(max_days=45):
+def usage_report(max_days=45, *, tracked_thread=""):
     """Aggregate local Codex usage without needing a relay log endpoint."""
     now = datetime.now().astimezone()
     cutoff = now - timedelta(days=max_days)
@@ -1821,7 +1865,8 @@ def usage_report(max_days=45):
         key=lambda thread: _parse_time(thread.get("updated_at")) or datetime.min.replace(tzinfo=now.tzinfo),
         reverse=True,
     )
-    current = user_threads[0] if user_threads else None
+    current = (next((item for item in user_threads if item["id"] == tracked_thread), None)
+               if tracked_thread else (user_threads[0] if user_threads else None))
 
     today_start = datetime.combine(now.date(), datetime.min.time()).astimezone()
     week_start = today_start - timedelta(days=6)
@@ -1902,6 +1947,7 @@ def usage_report(max_days=45):
     return {
         "generated_at": now.isoformat(timespec="seconds"),
         "current": current,
+        "tracked_thread": tracked_thread,
         "today": totals["today"],
         "week": totals["week"],
         "series": series,
@@ -1954,7 +2000,7 @@ def _balance_source(data):
 
 
 def _record_balance_sample(data):
-    if data.get("sub2api"):
+    if data.get("gateway") or data.get("sub2api"):
         return
     total = _balance_total(data)
     if total is None:
@@ -2029,18 +2075,21 @@ def _balance_history(hours=24, source=""):
 
 
 def cached_balance(max_age=8.0, force=False):
-    if _is_codex_gateway():
-        return report_balance()  # The group-scoped Sub2API cache also covers forced widget refreshes.
+    config = _read_json(CONFIG_PATH) if _is_codex_gateway() else None
+    scope = _gateway_provider(config.get("pricing") or {}) if config is not None else ""
+    if config is not None and not scope:
+        return report_balance(config)  # The Sub2API cache also covers forced refreshes.
     now = time.time()
     with _BALANCE_LOCK:
         if (
             not force
             and _BALANCE_CACHE["data"] is not None
+            and _BALANCE_CACHE.get("scope", "") == scope
             and now - _BALANCE_CACHE["at"] < max(0.0, max_age)
         ):
             return _BALANCE_CACHE["text"], dict(_BALANCE_CACHE["data"])
-        text, data = report_balance()
-        _BALANCE_CACHE.update({"at": now, "text": text, "data": data})
+        text, data = report_balance(config) if scope else report_balance()
+        _BALANCE_CACHE.update({"at": now, "text": text, "data": data, "scope": scope})
         _record_balance_sample(data)
         return text, dict(data)
 
@@ -2049,8 +2098,10 @@ def widget_snapshot(max_age=8.0, force=False):
     text, data = cached_balance(max_age=max_age, force=force)
     data = dict(data)
     data["text"] = text
-    data["usage"] = usage_report()
-    if not data.get("sub2api"):
+    ui = _read_json(CONFIG_PATH).get("ui")
+    tracked = ui.get("tracked_thread") if isinstance(ui, dict) else ""
+    data["usage"] = usage_report(tracked_thread=tracked if isinstance(tracked, str) else "")
+    if not data.get("gateway") and not data.get("sub2api"):
         data["balance_history"] = _balance_history(source=_balance_source(data))
         data["cache_age"] = round(max(0.0, time.time() - _BALANCE_CACHE["at"]), 1)
     return data
